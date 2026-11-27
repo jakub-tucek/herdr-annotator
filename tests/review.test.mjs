@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, visibleComments, unreadItems, snapshotFailure, diffReaderEntries, splitRows, contextGaps, reviewTargetReady, reviewTotals, editorLine, editorArgs, rangeText, entryText, dragSide, searchMatches } from "../mods/annotator/review.js";
+import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, visibleComments, unreadItems, snapshotFailure, diffReaderEntries, splitRows, contextGaps, reviewTargetReady, reviewTotals, editorLine, editorArgs, rangeText, entryText, dragSide, searchMatches, fullPreferences, shortRelativeDate } from "../mods/annotator/review.js";
+
+test("fullPreferences accepts commit mode and migrates legacy last_commit", () => {
+  assert.equal(fullPreferences({ mode: "commit" }).mode, "commit");
+  assert.equal(fullPreferences({ mode: "last_commit" }).mode, "commit");
+  assert.equal(fullPreferences({ mode: "unknown" }).mode, "branch");
+  assert.equal(shortRelativeDate("17 minutes ago"), "17m");
+  assert.equal(shortRelativeDate("5 hours ago"), "5h");
+  assert.equal(shortRelativeDate("2 days ago"), "2d");
+  assert.equal(shortRelativeDate("3 weeks ago"), "3w");
+  assert.equal(shortRelativeDate("4 months ago"), "4mo");
+  assert.equal(shortRelativeDate("1 year ago"), "1y");
+  assert.equal(shortRelativeDate("custom"), "custom");
+});
 
 test("diff search matches either side, ignoring case, and skips headers", () => {
   const entries = [{ row: { kind: "hunk", text: "@@ fee @@" } }, { row: { kind: "delete", old: 2, text: "Fee / 10" } },

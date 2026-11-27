@@ -366,8 +366,9 @@ export function reviewSidebarTransition(previous, focus, reviews, panel) {
 
 export function fullPreferences(value, legacy = {}) {
   const prefs = value ?? {};
+  const mode = prefs.mode === "last_commit" ? "commit" : prefs.mode;
   return {
-    mode: ["branch", "uncommitted", "last_commit"].includes(prefs.mode) ? prefs.mode : "branch",
+    mode: ["branch", "uncommitted", "commit"].includes(mode) ? mode : "branch",
     diffStyle: ["split", "unified"].includes(prefs.diffStyle) ? prefs.diffStyle : legacy.diffStyle === "unified" ? "unified" : "split",
     filesOpen: typeof prefs.filesOpen === "boolean" ? prefs.filesOpen : true,
     commentsOpen: typeof prefs.commentsOpen === "boolean" ? prefs.commentsOpen : legacy.commentsOpen === true,
@@ -401,6 +402,15 @@ export function snapshotFailure(error, machine) {
 export function needsFreshSnapshot(id) {
   return /^(?:save-note|full-save|send-review|full-send|review-send-confirm|export-review|full-export)$/.test(id)
     || /^(?:resolve-|read-|requeue-|confirm-requeue-|fix-|reply-thread-|post-reply-|retry-reply-|edit-|delete-|confirm-delete-|save-edit-|ask-|full-ask-|question-send$|question-retry$)/.test(id);
+}
+
+export function shortRelativeDate(text) {
+  if (!text) return "";
+  const match = /^(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago$/i.exec(text.trim());
+  if (!match) return text;
+  const [, count, unit] = match;
+  const suffix = { second: "s", minute: "m", hour: "h", day: "d", week: "w", month: "mo", year: "y" }[unit.toLowerCase()];
+  return `${count}${suffix}`;
 }
 
 export function savedBaseChoice(value) {

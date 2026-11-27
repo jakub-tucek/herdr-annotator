@@ -127,9 +127,10 @@ Local Edit/Delete require the expected saved body and current revision. Preserve
 the anchor and delivery history; only open, unsent notes are editable/deletable.
 Delete asks for confirmation. Concurrent edits must fail rather than overwrite.
 
-Last commit compares HEAD's first parent to the working tree, including staged,
-unstaged and untracked work. Root commits use the empty tree; unborn HEAD has no
-Last commit scope. Keep annotations isolated by comparison mode.
+Commit compares a single commit against its first parent (`C^..C`), defaulting to
+HEAD with a picker for recent commits or any local SHA/ref. Root commits use the
+empty tree; unborn HEAD has no Commit scope. Keep annotations isolated by
+comparison mode and resolved commit.
 
 Right-click a source line or hunk to ask a question, or ask about the selection
 or open diff from a button/command. Questions have their own composer and do not
@@ -144,7 +145,7 @@ file. Keep editor/question drafts with that navigation key too. Changed code
 requires reselection; navigation never saves, sends or silently re-anchors.
 Opening full review keeps an unfinished source draft and explains where it is.
 The branch picker accepts typed refs (develop/origin/develop) with Enter or
-Compare. Last commit remains selectable after a failed Branch snapshot; only a
+Compare. Commit remains selectable after a failed Branch snapshot; only a
 known unborn HEAD disables it. Delivery guards still reject unsaved comments.
 
 Commands annotator.submit/ask/scope/refresh/full use nextCommand and existing
@@ -181,7 +182,7 @@ to Auto, preserve custom refs, and isolate notes by resolved comparison/base.
   helpers in `review.js`.
 - Rust CLI/library: `Engine::handle(Request)` with snapshot/add/resolve/export/send/github.
 - `src/question.rs`: bounded question context and durable delivery receipts;
-  Edit/Delete and Last commit use the same prepared snapshot and private stores.
+  Edit/Delete and Commit use the same prepared snapshot and private stores.
 - Read markers: `read` for local comments and `github_read` for cached thread versions.
 - `mods/annotator/full.js`: full-tab layout, deferred variable-height diff rows,
   split-side selection and paged comment cards. `list` comes from gpui-kit.

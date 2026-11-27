@@ -1,7 +1,7 @@
 # Herdr Annotator
 
 A native code-review mod for **[Herdr App](https://herdr.dev)**. Review a branch,
-the last commit, or uncommitted work. Leave comments beside the code and send
+any commit, or uncommitted work. Leave comments beside the code and send
 them to the agent working in that checkout. Read and reply to GitHub PR threads
 in the same workspace. Local and SSH worktrees supported.
 
@@ -23,13 +23,14 @@ Opted-in previews support up to 8 MiB and 50,000 rows. Beyond those limits,
 diffs keep a partial preview with file notes. Full review uses a virtual list;
 the sidebar pages through 500 rows at a time.
 
-Choose **Uncommitted**, **Last commit** (plus uncommitted work), or **Branch**
+Choose **Uncommitted**, **Commit** (single commit diff; defaults to the latest
+commit, with a picker to select any recent commit or SHA/ref), or **Branch**
 (since merge-base, including committed and uncommitted changes). Pick a local
 base ref from the picker, or type one such as `develop` / `origin/develop` and
 press Enter. Auto chooses the closer branch point from local `develop` and
 `origin/develop`, so a stale local ref does not add upstream changes. No automatic fetch.
 
-<img src="docs/images/scope-picker.png" alt="Changes sidebar with Uncommitted, Last commit, and Branch choices" width="440">
+<img src="docs/images/scope-picker.png" alt="Changes sidebar with Uncommitted, Commit, and Branch choices" width="440">
 
 ### 2. Leave comments beside the code
 
@@ -74,9 +75,10 @@ according to its own behavior.
 comments, it opens the send composer; press again there to send. One press never
 saves and sends, or opens confirmation and submits it.
 
-One-click buttons switch between **Uncommitted**, **Last commit**, and **Branch**
-(short labels **Local · Last · Branch** in the sidebar).
-In full review it sits in the top bar, beside **View options**. In Branch mode,
+One-click buttons switch between **Uncommitted**, **Commit**, and **Branch**
+(short labels **Local · Commit · Branch** in the sidebar).
+In full review it sits in the top bar, beside **View options**. In Commit mode,
+the commit picker sits beside it (below it in the sidebar); in Branch mode,
 the base branch sits beside it (below it in the sidebar).
 **View options** groups file ordering, comment filters and code settings;
 **File ▾** holds context expansion, file comments, copy and ask actions.

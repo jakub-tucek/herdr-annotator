@@ -1,7 +1,7 @@
 use crate::process::{MAX_OUTPUT, Output};
 use crate::{
-    ChangedFile, Comparison, DiffLine, DiffMode, Result, Scope, Snapshot, ViewSpec, model::hash,
-    process,
+    ChangedFile, CommitSummary, Comparison, DiffLine, DiffMode, Result, Scope, Snapshot, ViewSpec,
+    model::hash, process,
 };
 use serde_json::Value;
 use std::process::Command;
@@ -61,7 +61,8 @@ fn git_with_limit(scope: &Scope, args: &[&str], diff_limit: usize) -> Result<Out
         || args.contains(&"--raw")
         || args.contains(&"--numstat")
         || args.first() == Some(&"status")
-        || args.first() == Some(&"for-each-ref");
+        || args.first() == Some(&"for-each-ref")
+        || args.first() == Some(&"log");
     let out = process::run(
         &mut command,
         if metadata {
@@ -136,6 +137,39 @@ fn automatic_develop(scope: &Scope, bases: &[String]) -> Result<String> {
     Ok("develop".into())
 }
 
+fn recent_commits(scope: &Scope, head: Option<&str>) -> Result<Vec<CommitSummary>> {
+    if head.is_none() {
+        return Ok(Vec::new());
+    }
+    let out = required(
+        scope,
+        &[
+            "log",
+            "-n",
+            "50",
+            "-z",
+            "--format=%H%x1f%h%x1f%cr%x1f%s",
+            "HEAD",
+        ],
+    )?;
+    let mut commits = Vec::new();
+    for record in out.split('\0').filter(|s| !s.is_empty()) {
+        let mut fields = record.splitn(4, '\x1f');
+        let (Some(sha), Some(short_sha), Some(relative_date), Some(subject)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err("Invalid Git log output".into());
+        };
+        commits.push(CommitSummary {
+            sha: sha.to_owned(),
+            short_sha: short_sha.to_owned(),
+            subject: subject.to_owned(),
+            relative_date: relative_date.to_owned(),
+        });
+    }
+    Ok(commits)
+}
+
 pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
     if view.context > 1_000_000 {
         return Err("Context must be between 0 and 1000000 lines".into());
@@ -158,6 +192,7 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
     .filter(|s| !s.ends_with("/HEAD"))
     .map(str::to_owned)
     .collect();
+    let commits = recent_commits(&scope, head.as_deref())?;
     let merge_base = if scope.comparison.mode == DiffMode::Branch {
         if head.is_none() {
             return Err("Branch scope needs a commit and a base branch".into());
@@ -219,11 +254,34 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
         scope.comparison.base = None;
         None
     };
-    let baseline = if scope.comparison.mode == DiffMode::LastCommit {
-        if head.is_none() {
-            return Err("Last commit scope needs a commit".into());
-        }
-        let parent = git(&scope, &["rev-parse", "--verify", "--quiet", "HEAD^"])?;
+    let commit = if scope.comparison.mode == DiffMode::Commit {
+        let target_ref = if let Some(ref_name) = &scope.comparison.commit {
+            ref_name.clone()
+        } else {
+            head.clone().ok_or("Commit scope needs a commit")?
+        };
+        let resolved = required(
+            &scope,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{target_ref}^{{commit}}"),
+            ],
+        )
+        .map_err(|_| format!("Commit '{target_ref}' is not available locally"))?;
+        let sha = resolved.trim().to_owned();
+        scope.comparison.commit = Some(sha.clone());
+        Some(sha)
+    } else {
+        scope.comparison.commit = None;
+        None
+    };
+    let baseline = if let Some(sha) = commit.as_deref() {
+        let parent = git(
+            &scope,
+            &["rev-parse", "--verify", "--quiet", &format!("{sha}^")],
+        )?;
         Some(if parent.code == 0 {
             parent.text.trim().to_owned()
         } else {
@@ -236,40 +294,43 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
     } else {
         merge_base.clone().or(head.clone())
     };
-    let status = required(
-        &scope,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=all",
-        ],
-    )?;
     let mut entries = std::collections::BTreeMap::<String, (String, LineStats)>::new();
     if let Some(base) = baseline.as_deref() {
-        let changed = required(
-            &scope,
-            &[
-                "diff",
-                "--raw",
-                "--numstat",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                base,
-                "--",
-            ],
-        )?;
+        let mut args = vec![
+            "diff",
+            "--raw",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+        ];
+        if let Some(target) = commit.as_deref() {
+            args.push(target);
+        }
+        args.push("--");
+        let changed = required(&scope, &args)?;
         entries.extend(changed_entries(&changed)?);
     }
-    for entry in status.split('\0').filter(|s| !s.is_empty()) {
-        if entry.len() < 4 || !entry.is_char_boundary(3) {
-            return Err("Invalid Git status record".into());
-        }
-        if baseline.is_none() || entry.starts_with("?? ") {
-            entries.insert(entry[3..].to_owned(), (entry[..2].to_owned(), None));
+    if scope.comparison.mode != DiffMode::Commit {
+        let status = required(
+            &scope,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+        )?;
+        for entry in status.split('\0').filter(|s| !s.is_empty()) {
+            if entry.len() < 4 || !entry.is_char_boundary(3) {
+                return Err("Invalid Git status record".into());
+            }
+            if baseline.is_none() || entry.starts_with("?? ") {
+                entries.insert(entry[3..].to_owned(), (entry[..2].to_owned(), None));
+            }
         }
     }
     let untracked: Vec<&String> = entries
@@ -315,6 +376,7 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
         files,
         limited,
         bases,
+        commits,
         merge_base,
         baseline,
         view: ViewSpec {
@@ -419,6 +481,9 @@ pub(crate) fn hydrate(snapshot: &mut Snapshot, paths: &[String]) -> Result<()> {
             continue;
         }
         let path = file.path.as_str();
+        let target = (scope.comparison.mode == DiffMode::Commit)
+            .then_some(scope.comparison.commit.as_deref())
+            .flatten();
         // No external diff drivers, textconv, index updates, staging or private Git refs.
         let args = if file.status == "??" || baseline.is_none() {
             vec![
@@ -433,9 +498,11 @@ pub(crate) fn hydrate(snapshot: &mut Snapshot, paths: &[String]) -> Result<()> {
                 path,
             ]
         } else {
-            vec![
-                "diff",
-                baseline.ok_or("Missing comparison baseline")?,
+            let mut args = vec!["diff", baseline.ok_or("Missing comparison baseline")?];
+            if let Some(target) = target {
+                args.push(target);
+            }
+            args.extend([
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",
@@ -443,7 +510,8 @@ pub(crate) fn hydrate(snapshot: &mut Snapshot, paths: &[String]) -> Result<()> {
                 &unified,
                 "--",
                 path,
-            ]
+            ]);
+            args
         };
         let large = snapshot.view.large_diff && snapshot.view.file.as_deref() == Some(path);
         let out = git_with_limit(
@@ -507,7 +575,11 @@ pub(crate) fn hydrate(snapshot: &mut Snapshot, paths: &[String]) -> Result<()> {
 
 pub(crate) fn seal(snapshot: &mut Snapshot) -> Result<()> {
     snapshot.revision.clear();
-    snapshot.revision = hash(&serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?);
+    // Exclude time-varying commit picker metadata (relative dates) from revision hashing.
+    let commits = std::mem::take(&mut snapshot.commits);
+    let bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string());
+    snapshot.commits = commits;
+    snapshot.revision = hash(&bytes?);
     Ok(())
 }
 

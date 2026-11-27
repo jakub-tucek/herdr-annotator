@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
 
-fn git(repo: &Path, args: &[&str]) {
+fn git_out(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -15,6 +15,11 @@ fn git(repo: &Path, args: &[&str]) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let _ = git_out(repo, args);
 }
 
 struct Fixture {
@@ -447,38 +452,110 @@ fn stale_snapshot_is_rejected_without_saving() {
 }
 
 #[test]
-fn last_commit_includes_head_and_worktree_without_touching_index_and_isolates_notes() {
+fn commit_mode_diffs_single_commit_only_without_worktree_or_index_changes_and_isolates_notes() {
     let f = Fixture::new(true);
+    let first_sha = git_out(&f.repo, &["rev-parse", "HEAD"]);
+    fs::write(f.repo.join("older.txt"), "from older commit\n").unwrap();
+    git(&f.repo, &["add", "older.txt"]);
+    git(&f.repo, &["commit", "-m", "older change"]);
+    let older_sha = git_out(&f.repo, &["rev-parse", "HEAD"]);
     f.change();
-    git(&f.repo, &["add", "."]);
-    git(&f.repo, &["commit", "-m", "latest"]);
+    git(&f.repo, &["add", "file.txt"]);
+    git(&f.repo, &["commit", "-m", "latest change"]);
+    let head_sha = git_out(&f.repo, &["rev-parse", "HEAD"]);
     fs::write(f.repo.join("staged.txt"), "staged\n").unwrap();
     git(&f.repo, &["add", "staged.txt"]);
     fs::write(f.repo.join("new.txt"), "untracked\n").unwrap();
     let index = fs::read(f.repo.join(".git/index")).unwrap();
-    let request = |mut value: Value| {
-        value["scope"] =
-            json!({"repo": f.repo, "comparison": {"mode": "last_commit", "base": "ignored"}});
+    let request = |mut value: Value, comparison: Value| {
+        value["scope"] = json!({"repo": f.repo, "comparison": comparison});
         Engine::new(f.state.clone()).handle(serde_json::from_value(value).unwrap())
     };
-    let s = request(json!({"op":"snapshot"})).unwrap();
-    assert_eq!(s["snapshot"]["scope"]["comparison"]["mode"], "last_commit");
-    assert_eq!(s["snapshot"]["scope"]["comparison"]["base"], Value::Null);
-    assert_eq!(s["snapshot"]["files"].as_array().unwrap().len(), 3);
-    assert!(s["snapshot"]["files"][0].to_string().contains("changed"));
-    let added = request(json!({"op":"add", "revision":s["snapshot"]["revision"], "path":"file.txt", "selection":null, "body":"last commit note"})).unwrap();
+    let latest = request(
+        json!({"op":"snapshot"}),
+        json!({"mode": "commit", "base": "ignored"}),
+    )
+    .unwrap();
+    assert_eq!(latest["snapshot"]["scope"]["comparison"]["mode"], "commit");
+    assert_eq!(
+        latest["snapshot"]["scope"]["comparison"]["base"],
+        Value::Null
+    );
+    assert_eq!(
+        latest["snapshot"]["scope"]["comparison"]["commit"],
+        head_sha
+    );
+    let latest_files = latest["snapshot"]["files"].as_array().unwrap();
+    assert_eq!(latest_files.len(), 1);
+    assert_eq!(latest_files[0]["path"], "file.txt");
+    assert!(latest_files[0].to_string().contains("changed"));
+    let commits = latest["snapshot"]["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 3);
+    assert_eq!(commits[0]["sha"], head_sha);
+    assert_eq!(commits[0]["subject"], "latest change");
+    assert_eq!(commits[1]["sha"], older_sha);
+    assert_eq!(commits[1]["subject"], "older change");
+    assert_eq!(commits[2]["sha"], first_sha);
+
+    let older = request(
+        json!({"op":"snapshot"}),
+        json!({"mode": "commit", "commit": "HEAD~1"}),
+    )
+    .unwrap();
+    assert_eq!(
+        older["snapshot"]["scope"]["comparison"]["commit"],
+        older_sha
+    );
+    let older_files = older["snapshot"]["files"].as_array().unwrap();
+    assert_eq!(older_files.len(), 1);
+    assert_eq!(older_files[0]["path"], "older.txt");
+    assert!(older_files[0].to_string().contains("from older commit"));
+
+    let legacy = request(json!({"op":"snapshot"}), json!({"mode": "last_commit"})).unwrap();
+    assert_eq!(legacy["snapshot"]["scope"]["comparison"]["mode"], "commit");
+    assert_eq!(
+        legacy["snapshot"]["scope"]["comparison"]["commit"],
+        head_sha
+    );
+
+    let added = request(
+        json!({"op":"add", "revision":latest["snapshot"]["revision"], "path":"file.txt", "selection":null, "body":"commit note"}),
+        json!({"mode": "commit"}),
+    )
+    .unwrap();
     assert_eq!(added["comments"].as_array().unwrap().len(), 1);
+    let exported = request(
+        json!({"op":"export", "revision":added["snapshot"]["revision"]}),
+        json!({"mode": "commit"}),
+    )
+    .unwrap();
+    assert!(
+        exported["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("Commit: {head_sha}"))
+    );
+    assert!(
+        request(
+            json!({"op":"snapshot"}),
+            json!({"mode": "commit", "commit": older_sha}),
+        )
+        .unwrap()["comments"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert!(f.snapshot()["comments"].as_array().unwrap().is_empty());
     assert_eq!(fs::read(f.repo.join(".git/index")).unwrap(), index);
 }
 
 #[test]
-fn last_commit_supports_root_commit_and_rejects_unborn_head() {
+fn commit_mode_supports_root_commit_and_rejects_unborn_head_and_unknown_commits() {
     for committed in [false, true] {
         let f = Fixture::new(committed);
         let result = Engine::new(f.state.clone()).handle(
             serde_json::from_value(json!({
-                "op":"snapshot", "scope":{"repo":f.repo,"comparison":{"mode":"last_commit"}}
+                "op":"snapshot", "scope":{"repo":f.repo,"comparison":{"mode":"commit"}}
             }))
             .unwrap(),
         );
@@ -492,6 +569,18 @@ fn last_commit_supports_root_commit_and_rejects_unborn_head() {
                     .iter()
                     .any(|r| r["kind"] == "add" && r["text"] == "one")
             );
+            for bad in ["nonexistent-ref", "--all"] {
+                let err = Engine::new(f.state.clone())
+                    .handle(
+                        serde_json::from_value(json!({
+                            "op":"snapshot",
+                            "scope":{"repo":f.repo,"comparison":{"mode":"commit","commit":bad}}
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap_err();
+                assert!(err.contains("not available locally"), "{bad}: {err}");
+            }
         } else {
             assert!(result.unwrap_err().contains("needs a commit"));
         }

@@ -173,7 +173,7 @@ to the review; the separate full-width Send action submits the saved batch.
    local and remote-tracking refs. You can also type `develop`,
    `origin/develop`, or another available ref and press Enter / **Compare**.
    Nothing fetches automatically. A failed base lookup does not disable switching
-   to Last commit or Uncommitted.
+   to Commit or Uncommitted.
   **Auto** compares the merge-bases of local `develop` and `origin/develop`,
   choosing the closer branch point to HEAD (local wins ties). A stale local ref
   no longer adds upstream changes to the review. Without local `develop`, the remote-default
@@ -245,10 +245,12 @@ uncertain, and resolved notes keep their history; reopen a resolved note first.
 Comment edits and question drafts stay in memory per checkout while the mod is
 loaded. Save edits before reloading the mod.
 
-**Last commit** compares the working tree against `HEAD^`: the latest commit
-plus staged, unstaged, and untracked work. A root commit compares against the
-empty tree; an unborn checkout has no Last commit scope. Notes stay separate
-from Branch and Uncommitted reviews. The full view remembers this choice.
+**Commit** compares a single commit against its first parent (`C^..C`),
+defaulting to the latest commit (`HEAD`). Use the commit picker beside **Commit**
+(or below it in the sidebar) to filter recent commits or enter any local SHA/ref.
+A root commit compares against the empty tree; an unborn checkout has no Commit
+scope. Notes stay separate per commit and from Branch and Uncommitted reviews.
+The full view remembers the Commit mode choice and defaults to the latest commit.
 
 Right-click a line or hunk header to open a question composer. Select a range
 and choose **Ask selection**, or use **Ask about diff** for the open file.
@@ -346,7 +348,7 @@ snapshot, recipient, and delivery checks as the buttons:
 | --- | --- |
 | `annotator.submit` | Send saved review comments and queued GitHub threads |
 | `annotator.ask` | Open a question for the selection, or the current file |
-| `annotator.scope` | Cycle Uncommitted → Last commit → Branch |
+| `annotator.scope` | Cycle Uncommitted → Commit → Branch |
 | `annotator.refresh` | Refresh the diff and GitHub threads |
 | `annotator.full` | Open a pinned full-review tab |
 | `annotator.updates` | Open update status and check for a release |

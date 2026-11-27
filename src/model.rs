@@ -22,7 +22,8 @@ pub enum DiffMode {
     #[default]
     Uncommitted,
     Branch,
-    LastCommit,
+    #[serde(alias = "last_commit")]
+    Commit,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,11 +33,13 @@ pub struct Comparison {
     pub mode: DiffMode,
     #[serde(default)]
     pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 impl Comparison {
     pub fn is_default(&self) -> bool {
-        self.mode == DiffMode::Uncommitted && self.base.is_none()
+        self.mode == DiffMode::Uncommitted && self.base.is_none() && self.commit.is_none()
     }
 }
 
@@ -266,6 +269,14 @@ pub enum QuestionContext {
     Hunk { row: usize },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitSummary {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub relative_date: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub scope: Scope,
@@ -275,6 +286,8 @@ pub struct Snapshot {
     pub files: Vec<ChangedFile>,
     pub limited: bool,
     pub bases: Vec<String>,
+    #[serde(default)]
+    pub commits: Vec<CommitSummary>,
     pub merge_base: Option<String>,
     pub baseline: Option<String>,
     pub view: ViewSpec,

@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, v_resizable, resizable_panel, v_virtual_list, Scrollbar, TextareaState, Textarea, TextView, InputState, Input, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, v_resizable, resizable_panel, v_virtual_list, Scrollbar, TextareaState, Textarea, TextView, InputState, Input, ScrollHandle, Popover } from "gpui-base";
 import { spaces, panes, focused, agents, exec, home, props, theme, settings, shared, setShared, run, layout, appHome, watchFolder, machines, nextCommand } from "herdr";
-import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, unreadItems, visibleComments, layoutSidebar, reviewSidebarTransition, fullPreferences, snapshotFailure, needsFreshSnapshot, savedBaseChoice } from "./review.js";
+import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, unreadItems, visibleComments, layoutSidebar, reviewSidebarTransition, fullPreferences, snapshotFailure, needsFreshSnapshot, savedBaseChoice, shortRelativeDate } from "./review.js";
 import { renderFull } from "./full.js";
 import { highlightDiff } from "./syntax.js";
 import { DraftLifecycle } from "./draft.js";
@@ -43,12 +43,15 @@ export default class Annotator extends View {
     this.fullWidths = Array.isArray(widths) && [2, 3].includes(widths.length) && widths.every(n => Number.isFinite(n) && n > 0)
       ? [widths[0], widths.slice(1).reduce((sum, n) => sum + n, 0)] : [260, 1230];
     this.commentWidth = Array.isArray(widths) && widths.length === 3 ? widths[2] : 330;
-    this.mode = "uncommitted"; this.base = null; this.contextLines = 3; this.baseOpen = false; this.scopeMenuOpen = false;
-    this.baseExplicit = false; this.editorFocused = false;
+    this.mode = "uncommitted"; this.base = null; this.contextLines = 3; this.baseOpen = false; this.commitOpen = false; this.commitHighlight = 0; this.scopeMenuOpen = false;
+    this.baseExplicit = false; this.commit = null; this.commitExplicit = false; this.editorFocused = false;
     this.baseEditor = InputState.new({ placeholder: "Branch/ref, e.g. develop" });
     this.baseEditor.on("change", (_event, cx) => cx.notify());
     this.baseEditor.on("submit", (_event, cx) => this.applyBase(cx));
-    this.githubRefresh = new GithubRefresh(); this.bases = [];
+    this.commitEditor = InputState.new({ placeholder: "Search commits or enter SHA / ref…" });
+    this.commitEditor.on("change", (_event, cx) => { this.commitHighlight = 0; cx.notify(); });
+    this.commitEditor.on("submit", (_event, cx) => this.applyCommit(cx));
+    this.githubRefresh = new GithubRefresh(); this.bases = []; this.commits = [];
     const sizes = shared("annotator.sections");
     this.sizes = Array.isArray(sizes) && sizes.length === 3 && sizes.every(n => Number.isFinite(n) && n > 0) ? sizes : [140, 360, 175];
     this.view = ["comments", "github"].includes(props()?.view) ? props().view : "diff"; this.filesOpen = this.full ? preferences.filesOpen : true;
@@ -337,20 +340,66 @@ export default class Annotator extends View {
 
   baseLabel() { return this.baseExplicit ? this.base ?? "Base…" : this.base ? `Auto: ${this.base}` : "Auto"; }
 
+  selectedCommitEntry() {
+    return this.commits.find(c => c.sha === this.commit) ?? (!this.commitExplicit ? this.commits[0] ?? null : null);
+  }
+
+  commitTriggerText() {
+    const entry = this.selectedCommitEntry();
+    const short = entry ? entry.short_sha.slice(0, 7) : this.commit?.slice(0, 7);
+    if (!this.commitExplicit) return short ? `Latest · ${short}` : "Latest";
+    if (entry) return `${short} · ${entry.subject}`;
+    return short ?? "Commit…";
+  }
+
+  commitLabel() {
+    return `${this.commitTriggerText()} ▾`;
+  }
+
+  commitTrigger(id, full = false) {
+    const t = theme(), active = !this.busy;
+    const trigger = h_flex().id(id).h(full ? 28 : 26).px(9).gap(6).rounded(6).text_size(12).items_center().min_w(0)
+      .bg(t.surface).border_1().border_color(this.commitOpen ? t.accent : t.border)
+      .when(full, el => el.max_w(260).flex_shrink(1))
+      .when(!full, el => el.w_full())
+      .text_color(active ? t.foreground : t.dim)
+      .when(active, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+      .tooltip(this.commitTooltip())
+      .child(div().flex_1().min_w(0).truncate().child(this.commitTriggerText()))
+      .child(div().flex_none().text_color(active ? t.muted : t.dim).child("▾"));
+    const popover = Popover.new(`${id}-popover`)
+      .open(this.commitOpen)
+      .anchor(full ? "top_right" : "top_left")
+      .overlay_closable(true)
+      .on_open_change((open, cx) => this.setCommitOpen(open && !this.busy, cx))
+      .trigger(trigger)
+      .when(this.commitOpen, el => el.content(this.commitPicker(full)));
+    return full ? popover : div().flex_1().min_w(0).child(popover);
+  }
+
+  commitTooltip() {
+    const entry = this.selectedCommitEntry();
+    if (entry) {
+      const prefix = this.commitExplicit ? "" : "Latest commit · ";
+      return `${prefix}${entry.short_sha} ${entry.subject}${entry.relative_date ? ` (${entry.relative_date})` : ""}`;
+    }
+    return this.commit ? `Commit ${this.commit}` : "Choose commit to diff";
+  }
+
   // One click per comparison: a segmented control instead of a menu. The
   // sidebar uses short labels; full review spells them out.
   comparisonSwitch(prefix, snapshot) {
     const t = theme(), full = prefix === "full";
     const options = [
       ["uncommitted", full ? "local" : "uncommitted", full ? "Uncommitted" : "Local", "Uncommitted: staged, unstaged and new files"],
-      ["last_commit", "last-commit", full ? "Last commit" : "Last", "Latest commit plus uncommitted changes"],
+      ["commit", "commit", "Commit", "Single commit diff (defaults to latest)"],
       ["branch", "branch", "Branch", "Changes since the base branch, plus uncommitted changes"],
     ];
     return h_flex().id(`${prefix}-scope-switch`).flex_none().p(2).gap(2).rounded(7).bg(t.background).border_1().border_color(t.border)
       .role("radio_group").accessibility_label("Comparison scope")
       .children(options.map(([mode, id, label, help]) => {
         const active = this.mode === mode;
-        const enabled = !this.busy && (mode !== "last_commit" || !snapshot || Boolean(snapshot.head));
+        const enabled = !this.busy && (mode !== "commit" || !snapshot || Boolean(snapshot.head));
         return h_flex().id(`${full ? "full-" : ""}scope-${id}`).h(full ? 24 : 22).px(full ? 9 : 7).items_center().rounded(5)
           .text_size(full ? 12 : 11).role("radio_button").aria_selected(active)
           .bg(active ? t.surface : t.background).text_color(active ? t.accent : enabled ? t.foreground : t.dim)
@@ -363,7 +412,7 @@ export default class Annotator extends View {
 
 
   openBasePicker(cx) {
-    this.baseOpen = !this.baseOpen; this.scopeMenuOpen = false;
+    this.baseOpen = !this.baseOpen; this.commitOpen = false; this.scopeMenuOpen = false;
     this.reviewOptionsOpen = false;
     if (this.baseOpen) { this.baseEditor.set_value(this.base ?? ""); this.baseEditor.focus(); }
     cx.notify();
@@ -387,7 +436,106 @@ export default class Annotator extends View {
         .children(this.bases.map(base => this.button(`base-${base}`, base, cx => this.changeComparison("branch", base, cx, true)))));
   }
 
-  comparisonKey() { return JSON.stringify([this.context, this.mode, this.baseExplicit ? this.base : null]); }
+  setCommitOpen(open, cx) {
+    this.commitOpen = Boolean(open);
+    if (this.commitOpen) {
+      this.baseOpen = false; this.scopeMenuOpen = false; this.reviewOptionsOpen = false;
+      this.commitEditor.set_value("");
+      const activeIndex = this.commitExplicit ? this.commits.findIndex(c => c.sha === this.commit) : 0;
+      this.commitHighlight = Math.max(0, activeIndex);
+      this.commitEditor.focus();
+    } else {
+      this.focusReview();
+    }
+    cx.notify();
+  }
+
+  openCommitPicker(cx) {
+    this.setCommitOpen(!this.commitOpen, cx);
+  }
+
+  filteredCommits() {
+    const query = this.commitEditor.value().trim().toLowerCase();
+    return query
+      ? this.commits.filter(c => `${c.sha} ${c.short_sha} ${c.subject}`.toLowerCase().includes(query))
+      : this.commits;
+  }
+
+  applyCommit(cx) {
+    const raw = this.commitEditor.value().trim();
+    const matches = this.filteredCommits();
+    if (matches.length) {
+      const picked = matches[Math.min(this.commitHighlight, matches.length - 1)];
+      const isHead = picked.sha === this.commits[0]?.sha;
+      this.selectCommit(isHead ? null : picked.sha, cx, !isHead);
+      return;
+    }
+    if (raw) this.selectCommit(raw, cx, true);
+  }
+
+  selectCommit(commit, cx, explicit) {
+    this.changeComparison("commit", null, cx, undefined, commit, explicit);
+  }
+
+  commitPicker(full = true) {
+    const t = theme(), raw = this.commitEditor.value().trim();
+    const matches = this.filteredCommits();
+    const headSha = this.commits[0]?.sha ?? null;
+    const highlight = matches.length ? Math.max(0, Math.min(this.commitHighlight, matches.length - 1)) : -1;
+    const exactMatch = Boolean(raw) && matches.some(c => c.sha === raw || c.short_sha === raw);
+    return v_flex().id("review-commits").mt(4).w(full ? 480 : 340).p(6).gap(5).rounded(10)
+      .bg(t.surface).border_1().border_color(t.border).shadow_lg()
+      .on_key_down((event, cx) => {
+        const key = event.key?.toLowerCase();
+        if (key === "escape") { this.setCommitOpen(false, cx); cx.stop_propagation(); return; }
+        if (!matches.length) return;
+        if (key === "down" || key === "arrowdown") {
+          this.commitHighlight = (highlight + 1) % matches.length;
+          cx.stop_propagation(); cx.notify();
+        } else if (key === "up" || key === "arrowup") {
+          this.commitHighlight = (highlight - 1 + matches.length) % matches.length;
+          cx.stop_propagation(); cx.notify();
+        }
+      })
+      .child(Input.new(this.commitEditor).id("commit-ref-input").w_full().h(30).px(8).rounded(6)
+        .bg(t.background).border_1().border_color(t.border))
+      .child(v_flex().max_h(full ? 340 : 300).overflow_y_scrollbar().gap(1)
+        .children(matches.map((c, index) => {
+          const isHead = c.sha === headSha;
+          const active = this.commitExplicit ? this.commit === c.sha : isHead;
+          const focused = index === highlight;
+          return h_flex().id(isHead ? "commit-latest" : `commit-${c.sha}`).w_full().h(32).px(8).gap(8).items_center().rounded(6).text_size(12)
+            .bg(active ? t.selected : focused ? t.hover : t.surface)
+            .text_color(active ? t.accent : t.foreground)
+            .when(active, el => el.font_semibold())
+            .cursor_pointer().hover(s => s.bg(t.hover))
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.selectCommit(isHead ? null : c.sha, cx, !isHead);
+            })
+            .tooltip(`${c.sha}\n${c.subject}${c.relative_date ? `\n${c.relative_date}` : ""}`)
+            .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(active ? "✓" : ""))
+            .child(div().flex_none().font_family(settings().font ?? "JetBrains Mono").text_size(11).text_color(active ? t.accent : t.muted).child(c.short_sha.slice(0, 7)))
+            .when(isHead, el => el.child(this.badge("Latest", active ? t.accent : t.muted, active ? t.accent + "22" : t.raised)))
+            .child(div().flex_1().min_w(0).truncate().child(c.subject))
+            .when(Boolean(c.relative_date), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(shortRelativeDate(c.relative_date))));
+        }))
+        .when(Boolean(raw) && !exactMatch, el => el.child(h_flex().id("commit-apply").w_full().h(32).px(8).gap(8).items_center().rounded(6).text_size(12)
+          .bg(matches.length ? t.surface : t.hover).text_color(t.accent).cursor_pointer().hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.selectCommit(raw, cx, true); })
+          .child(div().w(12).flex_none().child("↵"))
+          .child(div().flex_1().min_w(0).truncate().child(`Compare ref "${raw}"`))))
+        .when(!matches.length && !raw, el => el.child(div().px(10).py(12).text_size(12).text_color(t.dim).child("No commits available"))));
+  }
+
+  comparisonKey() {
+    return JSON.stringify([
+      this.context,
+      this.mode,
+      this.mode === "branch" ? (this.baseExplicit ? this.base : null)
+        : this.mode === "commit" ? (this.commitExplicit ? this.commit : null) : null,
+    ]);
+  }
   navigationKey() { return JSON.stringify([this.comparisonKey(), this.open]); }
 
   stashNavigationDraft() {
@@ -539,7 +687,7 @@ export default class Annotator extends View {
     else if (command === "submit") this.reviewSendOpen ? this.confirmReviewSend(cx) : this.beginReviewSend(cx);
     else if (command === "ask") this.beginQuestion(this.selection ? { kind: "selection", selection: selectionPayload(this.selection) } : { kind: "file" }, cx);
     else if (command === "scope") {
-      const modes = ["uncommitted", "last_commit", "branch"];
+      const modes = ["uncommitted", "commit", "branch"];
       this.changeComparison(modes[(modes.indexOf(this.mode) + 1) % modes.length], this.base, cx);
     } else if (command === "refresh") { this.refresh(cx, true); this.refreshGithub(cx, true); }
     else if (command === "full") this.openFull(cx);
@@ -589,7 +737,7 @@ export default class Annotator extends View {
     if (event.key === "escape") {
       if (this.findOpen) { this.closeFind(cx); return; }
       if (this.reviewSendOpen) this.cancelReviewSend(cx);
-      this.requeue = null; this.exportText = null; this.orderModelOpen = false;
+      this.requeue = null; this.exportText = null; this.orderModelOpen = false; this.commitOpen = false;
       this.reviewOptionsOpen = false; this.fileActionsOpen = false; this.scopeMenuOpen = false; this.fileMenu = null; cx.notify();
     }
   }
@@ -602,7 +750,7 @@ export default class Annotator extends View {
   reviewShortcut(cx, commentComposer = this.editorFocused) {
     // Nested editors keep their own shortcuts. Never send a batch while a reply,
     // ref picker, or unfinished comment elsewhere in this comparison is open.
-    if (this.busy || this.snapshotError || this.baseOpen || this.scopeMenuOpen || this.orderModelOpen || this.editDraft || this.questionDraft
+    if (this.busy || this.snapshotError || this.baseOpen || this.commitOpen || this.scopeMenuOpen || this.orderModelOpen || this.editDraft || this.questionDraft
       || [...this.githubDrafts.keys()].some(key => JSON.parse(key)[0] === this.context)) return false;
     if (this.editor.value().trim()) {
       if (!commentComposer) return false;
@@ -707,7 +855,7 @@ export default class Annotator extends View {
     }
     if (next !== this.context) {
       this.reviewSend = null; this.reviewOptionsOpen = false; this.fileActionsOpen = false;
-      const draft = this.draft.enter(next, this.context, { open: this.open, mode: this.mode, base: this.base, baseExplicit: this.baseExplicit, contextLines: this.contextLines }, this.data?.snapshot.revision);
+      const draft = this.draft.enter(next, this.context, { open: this.open, mode: this.mode, base: this.base, baseExplicit: this.baseExplicit, commit: this.commit, commitExplicit: this.commitExplicit, contextLines: this.contextLines }, this.data?.snapshot.revision);
       this.context = next; this.data = null; this.open = draft?.open ?? props()?.file ?? null;
       const preferences = this.fullSettings(), scope = location().scope;
       const savedBase = (shared("annotator.baseRefs") ?? {})[JSON.stringify([scope.machine ?? null, scope.repo])];
@@ -715,9 +863,13 @@ export default class Annotator extends View {
       const propChoice = props()?.base_explicit === undefined ? propBase : { base: propBase, explicit: props().base_explicit };
       const choice = this.full ? savedBaseChoice(props()?.base_explicit === true ? propChoice : savedBase ?? propChoice)
         : { base: propBase ?? null, explicit: props()?.base_explicit ?? Boolean(propBase) };
-      this.mode = draft?.mode ?? (this.full ? preferences.mode : props()?.scope?.comparison?.mode ?? "uncommitted");
+      const propMode = props()?.scope?.comparison?.mode === "last_commit" ? "commit" : props()?.scope?.comparison?.mode;
+      this.mode = draft?.mode ?? (this.full ? preferences.mode : propMode ?? "uncommitted");
       this.base = draft?.base ?? choice.base; this.baseExplicit = draft?.baseExplicit ?? choice.explicit;
-      this.contextLines = draft?.contextLines ?? (this.full ? 3 : props()?.context_lines ?? 3); this.bases = [];
+      const propCommit = props()?.scope?.comparison?.commit ?? null;
+      this.commit = draft?.commit ?? (props()?.commit_explicit === true ? propCommit : null);
+      this.commitExplicit = draft?.commitExplicit ?? (props()?.commit_explicit === true && Boolean(propCommit));
+      this.contextLines = draft?.contextLines ?? (this.full ? 3 : props()?.context_lines ?? 3); this.bases = []; this.commits = []; this.commitOpen = false;
       this.exportText = null; this.error = null; this.snapshotError = null; this.showErrorDetails = false; this.notice = null; this.activeComment = this.editDraft?.id ?? null; this.activeCommentIds = null; this.composerOpen = false;
       this.githubRefresh.invalidate();
       this.view = ["comments", "github"].includes(props()?.view) ? props().view : "diff";
@@ -733,7 +885,12 @@ export default class Annotator extends View {
     }
     const context = this.context;
     const token = {}; this.snapshotRequest = token;
-    const request = { op: "snapshot", scope: { ...current.scope, comparison: { mode: this.mode, base: this.baseExplicit ? this.base : null } }, view: { file: this.open, context: this.contextLines, large_diff: this.largeDiffs?.has(this.navigationKey()) ?? false } };
+    const comparison = {
+      mode: this.mode,
+      base: this.mode === "branch" && this.baseExplicit ? this.base : null,
+      ...(this.mode === "commit" && this.commitExplicit && this.commit ? { commit: this.commit } : {}),
+    };
+    const request = { op: "snapshot", scope: { ...current.scope, comparison }, view: { file: this.open, context: this.contextLines, large_diff: this.largeDiffs?.has(this.navigationKey()) ?? false } };
     this.busy = true;
     cx.spawn(async cx => {
       try {
@@ -749,7 +906,9 @@ export default class Annotator extends View {
         this.data = data;
         this.observeOrder(data.snapshot);
         this.bases = data.snapshot.bases ?? [];
+        this.commits = data.snapshot.commits ?? [];
         this.base = data.snapshot.scope.comparison?.base ?? this.base;
+        if (this.mode === "commit") this.commit = data.snapshot.scope.comparison?.commit ?? this.commit;
         if (this.mode === "branch") this.rememberBase(data.snapshot.scope, this.base);
         if (this.draft.observe(data.snapshot.revision, previousRevision)) {
           this.notice = "Diff changed since this draft. Select the intended lines again, or choose File note. Your text is kept.";
@@ -850,7 +1009,7 @@ export default class Annotator extends View {
     if (!reviewTargetReady(target)) { this.notice = deliveryBlocker(target, false); cx.notify(); return; }
     this.reviewSend = { comparison: this.comparisonKey(), branch: this.data.snapshot.branch, target: target.address };
     this.notice = null; this.composerOpen = false;
-    this.reviewOptionsOpen = false; this.fileActionsOpen = false; this.scopeMenuOpen = false; this.orderModelOpen = false; this.baseOpen = false;
+    this.reviewOptionsOpen = false; this.fileActionsOpen = false; this.scopeMenuOpen = false; this.orderModelOpen = false; this.baseOpen = false; this.commitOpen = false;
     this.reviewNote.editor.focus(); cx.notify();
   }
 
@@ -937,12 +1096,15 @@ export default class Annotator extends View {
       key => contextKey() === key && !this.snapshotError, () => cx.notify()));
   }
 
-  changeComparison(mode, base, cx, explicit = undefined) {
+  changeComparison(mode, base, cx, explicit = undefined, commit = null, commitExplicit = false) {
     if (this.busy) return;
     this.reviewSend = null;
     this.stashNavigationDraft();
     this.baseExplicit = explicit ?? (base !== this.base ? Boolean(base) : this.baseExplicit);
-    this.mode = mode; this.base = base; this.baseOpen = false; this.scopeMenuOpen = false; this.selection = null;
+    this.mode = mode; this.base = base;
+    this.commit = mode === "commit" ? commit : null;
+    this.commitExplicit = mode === "commit" ? commitExplicit : false;
+    this.baseOpen = false; this.commitOpen = false; this.scopeMenuOpen = false; this.selection = null;
     this.open = this.navigationFiles.get(this.comparisonKey()) ?? this.open;
     this.activeComment = null; this.activeCommentIds = null;
     this.notice = this.restoreNavigationDraft() ? "Unfinished comment restored for this file and comparison." : null;
@@ -1044,7 +1206,7 @@ export default class Annotator extends View {
     const args = { name: `Review · ${snapshot.branch ?? "changes"}`, space: current.space,
       mod: "annotator", props: { presentation: "full", scope: snapshot.scope,
         space: current.space, tab: current.tab, source_target: target?.address ?? null,
-         file: this.open, base_explicit: this.baseExplicit, context_lines: this.contextLines, view: this.view,
+         file: this.open, base_explicit: this.baseExplicit, commit_explicit: this.commitExplicit, context_lines: this.contextLines, view: this.view,
          source_draft: this.hasDraft(),
         ...(props()?.helper ? { helper: props().helper } : {}) } };
     const sourcePanel = layoutSidebar(layout());
@@ -1428,7 +1590,7 @@ export default class Annotator extends View {
           .child(this.button("view-github", `GitHub · ${threads.length}`, cx => { this.view = "github"; this.refreshGithub(cx); cx.notify(); }, true, this.view === "github" ? "secondary" : "quiet"))
           .when(summary.outdated > 0, el => el.child(this.badge(`${summary.outdated} outdated`, t.ansi3, t.ansi3 + "18")))
           .child(div().flex_1().min_w(0))
-          .child(this.button("sidebar-options", "⋯", cx => { this.reviewOptionsOpen = !this.reviewOptionsOpen; this.scopeMenuOpen = false; this.baseOpen = false; cx.notify(); }, true, this.reviewOptionsOpen ? "secondary" : "quiet").tooltip("View options")))
+          .child(this.button("sidebar-options", "⋯", cx => { this.reviewOptionsOpen = !this.reviewOptionsOpen; this.scopeMenuOpen = false; this.baseOpen = false; this.commitOpen = false; cx.notify(); }, true, this.reviewOptionsOpen ? "secondary" : "quiet").tooltip("View options")))
         .when(this.resolvedCount() > 0 || this.showResolved, el => el.child(h_flex().px(6).flex_none().bg(t.chrome).child(this.resolvedFilter("filter-resolved"))))
          .when(this.reviewOptionsOpen && this.view === "diff", el => el.child(h_flex().id("sidebar-options-panel").mx(6).my(4).p(5).gap(3).flex_wrap().flex_none().rounded(6).bg(t.surface).border_1().border_color(t.border)
           .child(this.orderButton("order-logically"))
@@ -1444,6 +1606,9 @@ export default class Annotator extends View {
            .child(div().text_size(11).text_color(t.dim).child("Base"))
            .child(this.button("choose-base", this.baseLabel(), cx => this.openBasePicker(cx))
               .flex_shrink(1).min_w(0).truncate().tooltip(this.base ?? "Choose base branch"))))
+          .when(this.mode === "commit", el => el.child(h_flex().px(8).pb(4).items_center().gap(5).flex_none().bg(t.chrome)
+           .child(div().text_size(11).text_color(t.dim).child("Commit"))
+           .child(this.commitTrigger("choose-commit", false))))
       .when(this.baseOpen, el => el.child(this.basePicker()))
       .when(this.orderModelOpen, el => el.child(this.orderModelPanel()))
       .child(v_resizable("annotator-sections").flex_1().min_h(0)

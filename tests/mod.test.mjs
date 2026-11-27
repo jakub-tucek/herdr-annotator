@@ -23,7 +23,7 @@ function harness() {
         else if (key === "opacity") data.opacity = args[0];
         else if (key === "transition") data.transition = args;
         else if (key === "h") data.height = args[0];
-        else if (key === "child") data.children.push(args[0]);
+        else if (key === "child" || key === "trigger" || key === "content") data.children.push(args[0]);
         else if (key === "children") data.children.push(...args[0]);
         else if (key === "when" && args[0]) args[1](proxy);
         else if (key.startsWith("on_")) data.events[key] = args.at(-1);
@@ -45,6 +45,10 @@ function harness() {
   }
   const snapshot = () => ({
     snapshot: { scope: { ...state.scope }, branch: "main", head: "head1", revision: state.revision,
+      commits: [
+        { sha: "head1000", short_sha: "head100", subject: "Latest change", relative_date: "2 minutes ago" },
+        { sha: "prev2000", short_sha: "prev200", subject: "Earlier fix", relative_date: "1 hour ago" },
+      ],
       files: [{ path: "a.rs", status: " M", rows: [{ kind: "add", old: null, new: 2, text: "changed" }], loaded: true, truncated: false }], limited: false },
     comments: [{ id: "note1", path: "a.rs", body: "Inline note", stale: false, resolved: false, delivery: null, position: { side: "new", start: 2, end: 2 } }],
   });
@@ -74,7 +78,7 @@ function harness() {
       return result;
     },
     ScrollHandle: { new: () => ({ scroll_to_item: index => { state.scrolledTo = index; }, release() {} }) },
-    Scrollbar: { vertical: node }, Select: { new: id => node().id(id) }, Popup: { new: (id, trigger) => node().id(id).child(trigger) },
+    Scrollbar: { vertical: node }, Select: { new: id => node().id(id) }, Popover: { new: id => node().id(id) }, Popup: { new: (id, trigger) => node().id(id).child(trigger) },
     list: (id, count, key, render) => {
       const result = node().id(id);
       // gpui-shell 0.7.1 splices 0..old_count when the native item count changes.
@@ -239,7 +243,7 @@ test("Escape and review navigation close confirmation without dropping its note"
     if (action === "escape") h.mod.handleKey({ key: "escape" }, h.cx);
     if (action === "file") h.mod.selectFile("a.rs", h.cx);
     if (action === "selection") h.mod.selectLine(h.mod.data.snapshot.files[0].rows[0], {}, h.cx);
-    if (action === "comparison") h.mod.changeComparison("last_commit", null, h.cx);
+    if (action === "comparison") h.mod.changeComparison("commit", null, h.cx);
     if (action === "checkout") { h.state.scope = { repo: "/another", machine: null }; h.mod.refresh(h.cx); }
     if (action === "branch") {
       h.state.reply = async () => {
@@ -662,17 +666,17 @@ test("open-file API refreshes first, preserves drafts, and never consumes a newe
   h.mod.consumeOpenRequest(h.cx); assert.equal(h.state.shared["annotator.open"], null);
 });
 
-test("bindable commands cycle Last commit without sending and preserve unfinished scope drafts", async () => {
+test("bindable commands cycle Commit without sending and preserve unfinished scope drafts", async () => {
   const h = harness(); h.mod.init({}, h.cx); await h.drain();
   h.mod.handleCommand("scope", h.cx); await h.drain();
-  assert.equal(h.mod.mode, "last_commit"); assert.equal(h.requests.at(-1).scope.comparison.mode, "last_commit");
+  assert.equal(h.mod.mode, "commit"); assert.equal(h.requests.at(-1).scope.comparison.mode, "commit");
   h.mod.editor.set_value("Draft"); h.mod.handleCommand("scope", h.cx); await h.drain();
   assert.equal(h.mod.mode, "branch");
   assert.ok([...h.mod.navigationDrafts.values()].some(draft => draft.body === "Draft"));
   assert.equal(h.requests.filter(r => r.op === "send").length, 0);
 });
 
-test("Last commit remains selectable when the initial Branch comparison fails", async () => {
+test("Commit remains selectable when the initial Branch comparison fails", async () => {
   const h = harness(); h.state.props = { presentation: "full" };
   h.state.reply = async request => request.op === "snapshot" && request.scope.comparison.mode === "branch"
     ? { code: 1, stdout: JSON.stringify({ ok: false, error: "Base 'develop' is not available locally" }) }
@@ -680,10 +684,10 @@ test("Last commit remains selectable when the initial Branch comparison fails", 
   h.mod.init({}, h.cx); await h.drain(); h.mod.render(h.cx);
   assert.equal(h.mod.data, null);
   h.mod.render(h.cx);
-  const button = h.nodes.find(n => n.id === "full-scope-last-commit");
+  const button = h.nodes.find(n => n.id === "full-scope-commit");
   assert.equal(typeof button.events.on_click, "function", "a failed branch load cannot trap the comparison picker");
   button.events.on_click(null, h.cx); await h.drain();
-  assert.equal(h.mod.mode, "last_commit"); assert.ok(h.mod.data); assert.equal(h.mod.snapshotError, null);
+  assert.equal(h.mod.mode, "commit"); assert.ok(h.mod.data); assert.equal(h.mod.snapshotError, null);
 });
 
 test("typed branch refs, including develop, submit an explicit comparison", async () => {
@@ -711,12 +715,12 @@ test("typing does not block file or comparison navigation; each draft returns wi
   assert.equal(h.mod.open, "b.rs"); assert.equal(h.mod.editor.value(), "");
   h.mod.editor.set_value("Draft B"); h.mod.selectFile("a.rs", h.cx); await h.drain();
   assert.equal(h.mod.editor.value(), "Draft A"); assert.equal(h.mod.selection.start, 2);
-  h.mod.changeComparison("last_commit", null, h.cx); await h.drain();
-  assert.equal(h.mod.mode, "last_commit"); assert.equal(h.mod.editor.value(), "");
-  h.mod.editor.set_value("Last commit draft"); h.mod.changeComparison("uncommitted", null, h.cx); await h.drain();
+  h.mod.changeComparison("commit", null, h.cx); await h.drain();
+  assert.equal(h.mod.mode, "commit"); assert.equal(h.mod.editor.value(), "");
+  h.mod.editor.set_value("Commit draft"); h.mod.changeComparison("uncommitted", null, h.cx); await h.drain();
   assert.equal(h.mod.editor.value(), "Draft A");
-  h.mod.changeComparison("last_commit", null, h.cx); await h.drain();
-  assert.equal(h.mod.editor.value(), "Last commit draft");
+  h.mod.changeComparison("commit", null, h.cx); await h.drain();
+  assert.equal(h.mod.editor.value(), "Commit draft");
   assert.equal(h.requests.filter(r => r.op === "add" || r.op === "send").length, 0);
 });
 
@@ -1380,7 +1384,7 @@ test("sidebar combines Files and comparison and keeps ordering behind Options", 
   assert.equal(h.requests.length, before);
 });
 
-test("comparison switch changes scope in one click and disables Last commit without HEAD", async () => {
+test("comparison switch changes scope in one click and disables Commit without HEAD", async () => {
   for (const full of [false, true]) {
     const h = harness(); h.state.props = full ? { presentation: "full" } : {};
     h.mod.init({}, h.cx); await h.drain();
@@ -1390,14 +1394,78 @@ test("comparison switch changes scope in one click and disables Last commit with
     h.nodes.find(n => n.id === id("branch")).events.on_click(null, h.cx); await h.drain();
     assert.equal(h.requests.at(-1).scope.comparison.mode, "branch");
     h.mod.data.snapshot.head = null; h.nodes.length = 0; h.mod.render(h.cx);
-    assert.equal(h.nodes.find(n => n.id === id("last-commit")).events.on_click, undefined);
+    assert.equal(h.nodes.find(n => n.id === id("commit")).events.on_click, undefined);
+  }
+});
+
+test("commit picker defaults to latest, filters recent commits, accepts typed refs, and isolates drafts per commit", async () => {
+  for (const full of [false, true]) {
+    const h = harness(); h.state.props = full ? { presentation: "full" } : {};
+    h.state.reply = async request => {
+      const data = h.snapshot();
+      if (request.op === "snapshot" && request.scope.comparison?.mode === "commit") {
+        const requested = request.scope.comparison.commit;
+        data.snapshot.scope.comparison = { mode: "commit", base: null, commit: requested === "HEAD~3" ? "older3000" : requested ?? "head1000" };
+      }
+      return { code: 0, stdout: JSON.stringify({ ok: true, data }) };
+    };
+    h.mod.init({}, h.cx); await h.drain();
+    h.nodes.length = 0; h.mod.render(h.cx);
+    h.nodes.find(n => n.id === `${full ? "full-" : ""}scope-commit`).events.on_click(null, h.cx); await h.drain();
+    assert.equal(h.mod.mode, "commit");
+    assert.equal(h.mod.commitExplicit, false);
+    assert.equal(h.requests.at(-1).scope.comparison.commit, undefined);
+    assert.equal(h.mod.commitLabel(), "Latest · head100 ▾");
+
+    h.mod.editor.set_value("Latest commit draft");
+    h.nodes.length = 0; h.mod.render(h.cx);
+    const popoverId = full ? "full-commit-popover" : "choose-commit-popover";
+    h.nodes.find(n => n.id === popoverId).events.on_open_change(true, h.cx);
+    h.nodes.length = 0; h.mod.render(h.cx);
+    assert.ok(h.nodes.some(n => n.id === "review-commits"));
+    assert.ok(h.nodes.some(n => n.id === "commit-latest"));
+    assert.ok(h.nodes.some(n => n.id === "commit-prev2000"));
+
+    const beforeFilter = h.requests.length;
+    h.mod.commitEditor.set_value("earlier");
+    h.nodes.length = 0; h.mod.render(h.cx);
+    assert.equal(h.requests.length, beforeFilter, "filtering commits is local");
+    assert.ok(!h.nodes.some(n => n.id === "commit-latest"));
+    assert.ok(h.nodes.some(n => n.id === "commit-prev2000"));
+
+    h.nodes.find(n => n.id === "commit-prev2000").events.on_click(null, h.cx); await h.drain();
+    assert.equal(h.mod.commitOpen, false);
+    assert.equal(h.mod.commitExplicit, true);
+    assert.equal(h.mod.commit, "prev2000");
+    assert.equal(h.requests.at(-1).scope.comparison.commit, "prev2000");
+    assert.equal(h.mod.commitLabel(), "prev200 · Earlier fix ▾");
+    assert.equal(h.mod.editor.value(), "");
+    h.mod.editor.set_value("Earlier commit draft");
+
+    h.mod.openCommitPicker(h.cx);
+    h.mod.commitEditor.set_value("HEAD~3");
+    h.mod.commitEditor.emit("submit", {}); await h.drain();
+    assert.equal(h.requests.at(-1).scope.comparison.commit, "HEAD~3");
+    assert.equal(h.mod.commit, "older3000");
+    assert.equal(h.mod.commitExplicit, true);
+
+    h.mod.openCommitPicker(h.cx);
+    h.nodes.length = 0; h.mod.render(h.cx);
+    h.nodes.find(n => n.id === "commit-latest").events.on_click(null, h.cx); await h.drain();
+    assert.equal(h.mod.commitExplicit, false);
+    assert.equal(h.requests.at(-1).scope.comparison.commit, undefined);
+    assert.equal(h.mod.editor.value(), "Latest commit draft");
+
+    h.mod.openCommitPicker(h.cx);
+    h.mod.handleKey({ key: "escape" }, h.cx);
+    assert.equal(h.mod.commitOpen, false);
   }
 });
 
 test("full comparison select stays in the header and View options groups settings", async () => {
   const h = harness(); h.state.props = { presentation: "full" };
   h.mod.init({}, h.cx); await h.drain(); h.mod.render(h.cx);
-  for (const id of ["full-scope-switch", "full-scope-local", "full-scope-last-commit", "full-scope-branch"])
+  for (const id of ["full-scope-switch", "full-scope-local", "full-scope-commit", "full-scope-branch"])
     assert.ok(h.nodes.some(n => n.id === id), id);
   assert.ok(!h.nodes.some(n => n.id === "full-scope-menu"));
   const before = h.requests.length;
@@ -1928,7 +1996,7 @@ test("Cmd/Ctrl Enter opens confirmation outside an empty composer and includes g
 });
 
 test("review shortcut respects unfinished editors, hidden drafts and delivery guards", async () => {
-  for (const blocked of ["unfocused-comment", "hidden-comment", "edit", "question", "reply", "base", "blocked-agent", "missing-agent", "offline", "uncertain", "held", "shift", "alt", "plain"]) {
+  for (const blocked of ["unfocused-comment", "hidden-comment", "edit", "question", "reply", "base", "commit", "blocked-agent", "missing-agent", "offline", "uncertain", "held", "shift", "alt", "plain"]) {
     const h = harness(); h.mod.init({}, h.cx); await h.drain();
     const chord = { key: "enter", keystroke: "cmd-enter", modifiers: { platform: true } };
     if (blocked === "unfocused-comment") h.mod.editor.set_value("Unfinished comment");
@@ -1937,6 +2005,7 @@ test("review shortcut respects unfinished editors, hidden drafts and delivery gu
     if (blocked === "question") h.mod.beginQuestion({ kind: "file" }, h.cx);
     if (blocked === "reply") h.mod.githubDrafts.set(JSON.stringify([h.mod.context, "thread"]), { editor: { value: () => "Pending reply" } });
     if (blocked === "base") h.mod.baseOpen = true;
+    if (blocked === "commit") h.mod.commitOpen = true;
     if (blocked === "blocked-agent") h.state.agents[0].status = "blocked";
     if (blocked === "missing-agent") h.state.agents = [];
     if (blocked === "offline") h.mod.snapshotFailed("Connection timed out", h.state.scope);
