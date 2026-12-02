@@ -37,6 +37,7 @@ impl Engine {
     }
 
     pub fn handle(&self, request: Request) -> Result<Value> {
+        let _prefetch = git::Prefetch::session();
         if let Request::Order {
             scope,
             revision,

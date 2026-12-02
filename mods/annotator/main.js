@@ -833,6 +833,12 @@ export default class Annotator extends View {
         .when(Boolean(this.editor.value().trim()), el => el.child(div().text_size(12).text_color(t.muted).child("Your unsaved draft is kept. Return to a Git checkout to continue."))));
   }
 
+  diffLoading(t) {
+    const machine = this.data?.snapshot.scope.machine;
+    return div().id("diff-loading").m(8).p(8).rounded(5).bg(t.raised).text_size(11).text_color(t.muted)
+      .child(machine ? `Loading diff from ${machine}…` : "Loading diff…");
+  }
+
   errorCard(t) {
     const failure = this.snapshotError;
     return v_flex().id("review-error").m(8).p(10).gap(6).rounded(6).bg(t.ansi1 + "12").text_size(12)
@@ -849,9 +855,19 @@ export default class Annotator extends View {
 
   refresh(cx, force = false, navigating = false) {
     const next = contextKey();
-    if (this.updates?.running || (this.busy && !(this.snapshotRequest && next !== this.context))) return;
-    if (this.snapshotRequest && next !== this.context) {
-      this.snapshotRequest = null; this.busy = false;
+    if (this.updates?.running) return;
+    // One snapshot runs at a time: on a slow remote, clicks during a load queue
+    // a single follow-up for the latest file instead of being dropped.
+    if (this.snapshotRequest && next === this.context) {
+      if (force || navigating) {
+        const queued = this.queuedRefresh;
+        this.queuedRefresh = { force: force || Boolean(queued?.force), navigating: navigating && (queued?.navigating ?? true) };
+      }
+      return;
+    }
+    if (this.busy && !this.snapshotRequest) return;
+    if (this.snapshotRequest) {
+      this.snapshotRequest = null; this.busy = false; this.queuedRefresh = null;
     }
     if (next !== this.context) {
       this.reviewSend = null; this.reviewOptionsOpen = false; this.fileActionsOpen = false;
@@ -926,7 +942,11 @@ export default class Annotator extends View {
         if (this.githubContext !== context) this.refreshGithub(cx);
       } catch (e) { if (this.snapshotRequest === token && contextKey() === context) this.snapshotFailed(e, current.scope); }
       finally {
-        if (this.snapshotRequest === token) { this.snapshotRequest = null; this.busy = false; }
+        if (this.snapshotRequest === token) {
+          this.snapshotRequest = null; this.busy = false;
+          const queued = this.queuedRefresh; this.queuedRefresh = null;
+          if (queued && !this.closed && contextKey() === context) this.refresh(cx, queued.force, queued.navigating);
+        }
         cx.notify();
       }
     });
@@ -1368,7 +1388,7 @@ export default class Annotator extends View {
   // Context expansion belongs to the open file. Each newly opened file starts
   // collapsed, so one Full context click never inflates every later diff.
   selectFile(path, cx, context = 3) {
-    if (this.busy) return;
+    if (this.busy && !this.snapshotRequest) return;
     this.reviewSend = null;
     this.focusReview();
     if (path === this.open) {
@@ -1638,6 +1658,7 @@ export default class Annotator extends View {
           .on_mouse_down("left", event => { this.codePress = event.local_position; this.codeRelease = null; })
           .on_mouse_up("left", event => { this.codeRelease = event.local_position; })
           .children([
+          ...(file && !file.loaded ? [this.diffLoading(t)] : []),
           ...(file?.note ? [div().m(8).p(8).rounded(5).bg(t.raised).text_size(11).text_color(t.muted).child(file.note)] : []),
           ...(file ? this.codeRows(file, comments, t) : [v_flex().p(18).gap(7)
             .child(div().font_semibold().child(this.busy ? "Loading changes…" : this.snapshotError?.title ?? (data ? "No changes to review" : "Select a Git checkout")))

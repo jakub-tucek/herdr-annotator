@@ -163,6 +163,7 @@ export function renderFull(self, cx) {
     .on_mouse_down("left", event => { self.diffPress = { event, path: file?.path, revision: snapshot?.revision }; self.diffRelease = null; })
     .on_mouse_down("right", event => { self.diffPress = { event, path: file?.path, revision: snapshot?.revision }; })
     .on_mouse_up("left", event => { self.diffRelease = event; })
+    .when(Boolean(file && !file.loaded), el => el.child(self.diffLoading(t)))
     .child(rowsView)
     .child(Scrollbar.vertical(listId).absolute().inset_0());
 

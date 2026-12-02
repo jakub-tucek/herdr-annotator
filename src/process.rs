@@ -23,6 +23,12 @@ pub(crate) fn within_generation_budget<T>(work: impl FnOnce() -> T) -> T {
     with_deadline(Instant::now() + Duration::from_secs(120), work)
 }
 
+// Worker threads start without the caller's thread-local deadline.
+pub(crate) fn inherited_budget<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let deadline = DEADLINE.get().unwrap_or_else(|| Instant::now() + BUDGET);
+    move || with_deadline(deadline, work)
+}
+
 fn with_deadline<T>(deadline: Instant, work: impl FnOnce() -> T) -> T {
     struct Restore(Option<Instant>);
     impl Drop for Restore {

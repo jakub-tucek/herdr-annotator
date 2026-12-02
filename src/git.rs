@@ -4,7 +4,7 @@ use crate::{
     model::hash, process,
 };
 use serde_json::Value;
-use std::process::Command;
+use std::{cell::RefCell, collections::HashMap, process::Command};
 
 const MAX_ROWS: usize = 50_000;
 const MAX_DIFF_OUTPUT: usize = 8 * 1024 * 1024;
@@ -25,7 +25,154 @@ pub(crate) fn git(scope: &Scope, args: &[&str]) -> Result<Output> {
     git_with_limit(scope, args, MAX_DIFF_OUTPUT)
 }
 
+type PrefetchKey = (Option<String>, String, Vec<String>, usize);
+
+thread_local! {
+    static PREFETCHED: RefCell<HashMap<PrefetchKey, Result<Output>>> = RefCell::new(HashMap::new());
+}
+
+/// Each remote Git command is a separate `hc exec` round trip. Read-only
+/// queries whose arguments are known early run together in one batch; the
+/// sequential code below then consumes their outputs instead of waiting for
+/// one round trip per command. Outputs are used at most once and are discarded
+/// when the session ends, so a later request never sees them.
+pub(crate) struct Prefetch(());
+
+impl Prefetch {
+    pub(crate) fn session() -> Self {
+        PREFETCHED.with(|p| p.borrow_mut().clear());
+        Self(())
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        PREFETCHED.with(|p| p.borrow_mut().clear());
+    }
+}
+
+// herdr-core refuses more than 16 concurrent execs across all its clients,
+// and several Annotator panels may load at once.
+const PREFETCH_WORKERS: usize = 10;
+
+fn prefetch_key(scope: &Scope, args: &[&str], limit: usize) -> PrefetchKey {
+    (
+        scope.machine.clone(),
+        scope.repo.clone(),
+        args.iter().map(|&a| a.to_owned()).collect(),
+        limit,
+    )
+}
+
+fn prefetch(scope: &Scope, batch: &[(Vec<String>, usize)]) {
+    let mut pending = Vec::new();
+    for (args, diff_limit) in batch {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let key = prefetch_key(scope, &args, output_limit(&args, *diff_limit));
+        if !pending.contains(&key) && !PREFETCHED.with(|p| p.borrow().contains_key(&key)) {
+            pending.push(key);
+        }
+    }
+    // A lone command gains nothing from running early.
+    if pending.len() < 2 {
+        return;
+    }
+    for chunk in pending.chunks(PREFETCH_WORKERS) {
+        let outputs: Vec<Result<Output>> = std::thread::scope(|threads| {
+            let workers: Vec<_> = chunk
+                .iter()
+                .map(|(_, _, args, limit)| {
+                    threads.spawn(process::inherited_budget(move || {
+                        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                        process::run(&mut git_command(scope, &args), *limit)
+                    }))
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| {
+                    w.join()
+                        .unwrap_or_else(|_| Err("Git worker panicked".into()))
+                })
+                .collect()
+        });
+        PREFETCHED.with(|p| p.borrow_mut().extend(chunk.iter().cloned().zip(outputs)));
+    }
+}
+
+// Ref and HEAD queries do not depend on the working directory, so outputs
+// fetched before the checkout root was known also answer for the root.
+fn rebase_prefetched(from: &Scope, to: &Scope) {
+    if from.repo == to.repo {
+        return;
+    }
+    PREFETCHED.with(|p| {
+        let mut p = p.borrow_mut();
+        let moved: Vec<_> = p
+            .keys()
+            .filter(|(machine, repo, _, _)| *machine == from.machine && *repo == from.repo)
+            .cloned()
+            .collect();
+        for key in moved {
+            let output = p.remove(&key).expect("key listed above");
+            p.insert((key.0, to.repo.clone(), key.2, key.3), output);
+        }
+    });
+}
+
+fn owned(args: &[&str]) -> Vec<String> {
+    args.iter().map(|&a| a.to_owned()).collect()
+}
+
+fn output_limit(args: &[&str], diff_limit: usize) -> usize {
+    let metadata = args.contains(&"--name-status")
+        || args.contains(&"--raw")
+        || args.contains(&"--numstat")
+        || args.first() == Some(&"status")
+        || args.first() == Some(&"for-each-ref")
+        || args.first() == Some(&"log");
+    if metadata {
+        8 * 1024 * 1024
+    } else if args.first() == Some(&"diff") {
+        diff_limit
+    } else {
+        MAX_OUTPUT
+    }
+}
+
 fn git_with_limit(scope: &Scope, args: &[&str], diff_limit: usize) -> Result<Output> {
+    let limit = output_limit(args, diff_limit);
+    let key = prefetch_key(scope, args, limit);
+    // A failed early run may have lost a race for core capacity; run it again.
+    let out = match PREFETCHED.with(|p| p.borrow_mut().remove(&key)) {
+        Some(Ok(out)) if out.code == 0 || out.code == 1 => out,
+        _ => run_when_core_has_room(scope, args, limit)?,
+    };
+    // Exit 1 is meaningful for negative Git queries and no-index diffs.
+    if out.code != 0 && out.code != 1 {
+        return Err(out.failure("Git command"));
+    }
+    Ok(out)
+}
+
+fn run_when_core_has_room(scope: &Scope, args: &[&str], limit: usize) -> Result<Output> {
+    let mut delay = std::time::Duration::from_millis(50);
+    loop {
+        let out = process::run(&mut git_command(scope, args), limit)?;
+        let refused = scope.machine.is_some()
+            && out.code != 0
+            && [&out.text, &out.stderr]
+                .iter()
+                .any(|s| s.contains("execs are running already"));
+        if !refused || delay > std::time::Duration::from_millis(800) {
+            return Ok(out);
+        }
+        std::thread::sleep(delay);
+        delay *= 2;
+    }
+}
+
+fn git_command(scope: &Scope, args: &[&str]) -> Command {
     let mut command = if let Some(machine) = &scope.machine {
         let mut command = hc();
         command.args([
@@ -57,27 +204,7 @@ fn git_with_limit(scope: &Scope, args: &[&str], diff_limit: usize) -> Result<Out
             &scope.repo,
         ])
         .args(args);
-    let metadata = args.contains(&"--name-status")
-        || args.contains(&"--raw")
-        || args.contains(&"--numstat")
-        || args.first() == Some(&"status")
-        || args.first() == Some(&"for-each-ref")
-        || args.first() == Some(&"log");
-    let out = process::run(
-        &mut command,
-        if metadata {
-            8 * 1024 * 1024
-        } else if args.first() == Some(&"diff") {
-            diff_limit
-        } else {
-            MAX_OUTPUT
-        },
-    )?;
-    // Exit 1 is meaningful for negative Git queries and no-index diffs.
-    if out.code != 0 && out.code != 1 {
-        return Err(out.failure("Git command"));
-    }
-    Ok(out)
+    command
 }
 
 pub(crate) fn required(scope: &Scope, args: &[&str]) -> Result<String> {
@@ -112,10 +239,71 @@ pub(crate) fn canonical_scope(scope: &Scope) -> Result<Scope> {
     })
 }
 
-fn automatic_develop(scope: &Scope, bases: &[String]) -> Result<String> {
+const REFS: [&str; 4] = [
+    "for-each-ref",
+    "--format=%(refname:short)",
+    "refs/heads",
+    "refs/remotes",
+];
+const RECENT_COMMITS: [&str; 6] = [
+    "log",
+    "-n",
+    "50",
+    "-z",
+    "--format=%H%x1f%h%x1f%cr%x1f%s",
+    "HEAD",
+];
+const STATUS: [&str; 5] = [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--no-renames",
+    "--untracked-files=all",
+];
+const ORIGIN_HEAD: [&str; 4] = [
+    "symbolic-ref",
+    "--quiet",
+    "--short",
+    "refs/remotes/origin/HEAD",
+];
+
+fn strs(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
+}
+
+fn verify_commit(name: &str) -> Vec<String> {
+    owned(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{name}^{{commit}}"),
+    ])
+}
+
+fn merge_base_with_head(name: &str) -> Vec<String> {
+    owned(&[
+        "merge-base",
+        "--end-of-options",
+        &format!("{name}^{{commit}}"),
+        "HEAD",
+    ])
+}
+
+fn commit_parent(name: &str) -> Vec<String> {
+    owned(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &format!("{name}^{{commit}}^"),
+    ])
+}
+
+/// The chosen base and, when already computed, its merge-base with HEAD.
+fn automatic_develop(scope: &Scope, bases: &[String]) -> Result<(String, Option<Output>)> {
     if bases.iter().any(|base| base == "origin/develop") {
-        let local = git(scope, &["merge-base", "develop", "HEAD"])?;
-        let remote = git(scope, &["merge-base", "origin/develop", "HEAD"])?;
+        let local = git(scope, &strs(&merge_base_with_head("develop")))?;
+        let remote = git(scope, &strs(&merge_base_with_head("origin/develop")))?;
         if remote.code == 0
             && (local.code != 0
                 || (local.text != remote.text
@@ -131,27 +319,18 @@ fn automatic_develop(scope: &Scope, bases: &[String]) -> Result<String> {
                     .code
                         == 0))
         {
-            return Ok("origin/develop".into());
+            return Ok(("origin/develop".into(), Some(remote)));
         }
+        return Ok(("develop".into(), Some(local)));
     }
-    Ok("develop".into())
+    Ok(("develop".into(), None))
 }
 
 fn recent_commits(scope: &Scope, head: Option<&str>) -> Result<Vec<CommitSummary>> {
     if head.is_none() {
         return Ok(Vec::new());
     }
-    let out = required(
-        scope,
-        &[
-            "log",
-            "-n",
-            "50",
-            "-z",
-            "--format=%H%x1f%h%x1f%cr%x1f%s",
-            "HEAD",
-        ],
-    )?;
+    let out = required(scope, &RECENT_COMMITS)?;
     let mut commits = Vec::new();
     for record in out.split('\0').filter(|s| !s.is_empty()) {
         let mut fields = record.splitn(4, '\x1f');
@@ -170,52 +349,99 @@ fn recent_commits(scope: &Scope, head: Option<&str>) -> Result<Vec<CommitSummary
     Ok(commits)
 }
 
-pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
+// Ref, HEAD and base queries a snapshot may need, all known before any answer.
+fn first_batch(scope: &Scope) -> Vec<(Vec<String>, usize)> {
+    let mut batch = vec![
+        owned(&["rev-parse", "--show-toplevel"]),
+        owned(&["rev-parse", "--verify", "--quiet", "HEAD"]),
+        owned(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        owned(&REFS),
+        owned(&RECENT_COMMITS),
+    ];
+    match scope.comparison.mode {
+        DiffMode::Branch => match &scope.comparison.base {
+            Some(base) => batch.extend([verify_commit(base), merge_base_with_head(base)]),
+            None => {
+                batch.push(owned(&ORIGIN_HEAD));
+                for base in ["develop", "origin/develop"] {
+                    batch.extend([verify_commit(base), merge_base_with_head(base)]);
+                }
+            }
+        },
+        DiffMode::Commit => {
+            let target = scope.comparison.commit.as_deref().unwrap_or("HEAD");
+            batch.extend([verify_commit(target), commit_parent(target)]);
+        }
+        DiffMode::Uncommitted => (),
+    }
+    batch.into_iter().map(|args| (args, MAX_OUTPUT)).collect()
+}
+
+/// Diffs worth fetching alongside the file list: `None` loads a file at the
+/// view's context, `Some(context)` at a wider anchor-validation context.
+pub(crate) type Speculation = Vec<(String, Option<u32>)>;
+
+fn speculated_diff(
+    snapshot_scope: &Scope,
+    baseline: Option<&str>,
+    view: &ViewSpec,
+    status: &str,
+    (path, context): &(String, Option<u32>),
+) -> (Vec<String>, usize) {
+    match context {
+        None => (
+            diff_args(snapshot_scope, baseline, status, path, view.context),
+            diff_limit(view, path),
+        ),
+        Some(context) => (
+            diff_args(snapshot_scope, baseline, status, path, *context),
+            MAX_DIFF_OUTPUT,
+        ),
+    }
+}
+
+/// `speculate` sees the resolved scope and branch and names diffs the caller
+/// will load next, so they share the file list's round trip.
+pub(crate) fn snapshot(
+    scope: &Scope,
+    view: &ViewSpec,
+    speculate: impl FnOnce(&Scope, Option<&str>) -> Result<Speculation>,
+) -> Result<Snapshot> {
     if view.context > 1_000_000 {
         return Err("Context must be between 0 and 1000000 lines".into());
     }
-    let mut scope = canonical_scope(scope)?;
+    let given = scope;
+    prefetch(given, &first_batch(given));
+    let mut scope = canonical_scope(given)?;
+    rebase_prefetched(given, &scope);
     let head_result = git(&scope, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let head = (head_result.code == 0).then(|| head_result.text.trim().to_owned());
     let branch_result = git(&scope, &["symbolic-ref", "--short", "-q", "HEAD"])?;
     let branch = (branch_result.code == 0).then(|| branch_result.text.trim().to_owned());
-    let bases: Vec<String> = required(
-        &scope,
-        &[
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )?
-    .lines()
-    .filter(|s| !s.ends_with("/HEAD"))
-    .map(str::to_owned)
-    .collect();
+    let bases: Vec<String> = required(&scope, &REFS)?
+        .lines()
+        .filter(|s| !s.ends_with("/HEAD"))
+        .map(str::to_owned)
+        .collect();
     let commits = recent_commits(&scope, head.as_deref())?;
     let merge_base = if scope.comparison.mode == DiffMode::Branch {
         if head.is_none() {
             return Err("Branch scope needs a commit and a base branch".into());
         }
+        let mut known_merge = None;
         let base = if let Some(base) = &scope.comparison.base {
             base.clone()
         } else if bases.iter().any(|base| base == "develop") {
             // Either local or remote-tracking develop may be stale. Prefer the
             // one whose common ancestor is closer to HEAD, never upstream work
             // already present when the feature branch was created. No fetch.
-            automatic_develop(&scope, &bases)?
+            let (base, merge) = automatic_develop(&scope, &bases)?;
+            known_merge = merge;
+            base
         } else {
-            let remote_head = git(
-                &scope,
-                &[
-                    "symbolic-ref",
-                    "--quiet",
-                    "--short",
-                    "refs/remotes/origin/HEAD",
-                ],
-            )?;
+            let remote_head = git(&scope, &ORIGIN_HEAD)?;
             let default = (remote_head.code == 0).then(|| remote_head.text.trim().to_owned());
-            default
+            let base = default
                 .filter(|s| bases.contains(s))
                 .or_else(|| {
                     [
@@ -230,24 +456,27 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
                     .find(|s| bases.iter().any(|b| b == s) && branch.as_deref() != Some(s))
                     .map(str::to_owned)
                 })
-                .ok_or("Choose a base branch; no default base is available locally")?
+                .ok_or("Choose a base branch; no default base is available locally")?;
+            prefetch(
+                &scope,
+                &[
+                    (verify_commit(&base), MAX_OUTPUT),
+                    (merge_base_with_head(&base), MAX_OUTPUT),
+                ],
+            );
+            base
         };
-        let commit = required(
-            &scope,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-        )
-        .map_err(|_| {
+        required(&scope, &strs(&verify_commit(&base))).map_err(|_| {
             format!(
                 "Base '{base}' is not available locally; choose a local ref (no automatic fetch)"
             )
         })?;
-        let merge = required(&scope, &["merge-base", commit.trim(), "HEAD"])
-            .map_err(|_| "Base and HEAD have no common ancestor")?;
+        let merge = match known_merge {
+            Some(out) if out.code == 0 && !out.truncated => out.text,
+            Some(_) => return Err("Base and HEAD have no common ancestor".into()),
+            None => required(&scope, &strs(&merge_base_with_head(&base)))
+                .map_err(|_| "Base and HEAD have no common ancestor")?,
+        };
         scope.comparison.base = Some(base);
         Some(merge.trim().to_owned())
     } else {
@@ -255,34 +484,26 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
         None
     };
     let commit = if scope.comparison.mode == DiffMode::Commit {
-        let target_ref = if let Some(ref_name) = &scope.comparison.commit {
-            ref_name.clone()
-        } else {
-            head.clone().ok_or("Commit scope needs a commit")?
-        };
-        let resolved = required(
-            &scope,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{target_ref}^{{commit}}"),
-            ],
-        )
-        .map_err(|_| format!("Commit '{target_ref}' is not available locally"))?;
+        if scope.comparison.commit.is_none() && head.is_none() {
+            return Err("Commit scope needs a commit".into());
+        }
+        let target_ref = scope
+            .comparison
+            .commit
+            .clone()
+            .unwrap_or_else(|| "HEAD".into());
+        let resolved = required(&scope, &strs(&verify_commit(&target_ref)))
+            .map_err(|_| format!("Commit '{target_ref}' is not available locally"))?;
         let sha = resolved.trim().to_owned();
+        let parent = git(&scope, &strs(&commit_parent(&target_ref)))?;
         scope.comparison.commit = Some(sha.clone());
-        Some(sha)
+        Some((sha, parent))
     } else {
         scope.comparison.commit = None;
         None
     };
-    let baseline = if let Some(sha) = commit.as_deref() {
-        let parent = git(
-            &scope,
-            &["rev-parse", "--verify", "--quiet", &format!("{sha}^")],
-        )?;
-        Some(if parent.code == 0 {
+    let (commit, baseline) = if let Some((sha, parent)) = commit {
+        let baseline = if parent.code == 0 {
             parent.text.trim().to_owned()
         } else {
             // The root commit compares against the empty tree. hash-object reads
@@ -290,13 +511,13 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
             required(&scope, &["hash-object", "-t", "tree", "/dev/null"])?
                 .trim()
                 .to_owned()
-        })
+        };
+        (Some(sha), Some(baseline))
     } else {
-        merge_base.clone().or(head.clone())
+        (None, merge_base.clone().or(head.clone()))
     };
-    let mut entries = std::collections::BTreeMap::<String, (String, LineStats)>::new();
-    if let Some(base) = baseline.as_deref() {
-        let mut args = vec![
+    let changed_args = baseline.as_deref().map(|base| {
+        let mut args = owned(&[
             "diff",
             "--raw",
             "--numstat",
@@ -305,25 +526,37 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
             "--no-ext-diff",
             "--no-textconv",
             base,
-        ];
-        if let Some(target) = commit.as_deref() {
-            args.push(target);
-        }
-        args.push("--");
-        let changed = required(&scope, &args)?;
+        ]);
+        args.extend(commit.clone());
+        args.push("--".into());
+        args
+    });
+    let mut planned: Speculation = speculate(&scope, branch.as_deref())?;
+    if let Some(file) = &view.file {
+        planned.insert(0, (file.clone(), None));
+    }
+    let mut batch: Vec<_> = changed_args
+        .iter()
+        .cloned()
+        .chain((scope.comparison.mode != DiffMode::Commit).then(|| owned(&STATUS)))
+        .map(|args| (args, MAX_OUTPUT))
+        .collect();
+    if baseline.is_some() {
+        // Assume tracked files; an untracked one is fetched once its status is known.
+        batch.extend(
+            planned
+                .iter()
+                .map(|plan| speculated_diff(&scope, baseline.as_deref(), view, "M", plan)),
+        );
+    }
+    prefetch(&scope, &batch);
+    let mut entries = std::collections::BTreeMap::<String, (String, LineStats)>::new();
+    if let Some(args) = &changed_args {
+        let changed = required(&scope, &strs(args))?;
         entries.extend(changed_entries(&changed)?);
     }
     if scope.comparison.mode != DiffMode::Commit {
-        let status = required(
-            &scope,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--no-renames",
-                "--untracked-files=all",
-            ],
-        )?;
+        let status = required(&scope, &STATUS)?;
         for entry in status.split('\0').filter(|s| !s.is_empty()) {
             if entry.len() < 4 || !entry.is_char_boundary(3) {
                 return Err("Invalid Git status record".into());
@@ -338,6 +571,33 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
         .filter(|(_, (xy, _))| xy == "??")
         .map(|(path, _)| path)
         .collect();
+    let selected = view
+        .file
+        .as_ref()
+        .filter(|path| entries.contains_key(*path))
+        .cloned()
+        .or_else(|| entries.keys().next().cloned());
+    let mut batch: Vec<_> = untracked
+        .chunks(UNTRACKED_CHUNK)
+        .map(|chunk| (untracked_count_args(chunk), MAX_OUTPUT))
+        .collect();
+    batch.extend(
+        selected
+            .iter()
+            .map(|path| (path.clone(), None))
+            .chain(planned)
+            .filter_map(|plan| {
+                let (status, _) = entries.get(&plan.0)?;
+                Some(speculated_diff(
+                    &scope,
+                    baseline.as_deref(),
+                    view,
+                    status,
+                    &plan,
+                ))
+            }),
+    );
+    prefetch(&scope, &batch);
     let new_lines = if untracked.is_empty() {
         Default::default()
     } else {
@@ -362,12 +622,6 @@ pub fn snapshot(scope: &Scope, view: &ViewSpec) -> Result<Snapshot> {
         };
         files.push(file);
     }
-    let selected = view
-        .file
-        .as_ref()
-        .filter(|path| files.iter().any(|f| &f.path == *path))
-        .cloned()
-        .or_else(|| files.first().map(|f| f.path.clone()));
     let mut snapshot = Snapshot {
         scope,
         branch,
@@ -433,6 +687,62 @@ fn changed_entries(
         .collect())
 }
 
+const UNTRACKED_CHUNK: usize = 200;
+
+fn untracked_count_args(paths: &[&String]) -> Vec<String> {
+    let mut args = owned(&["grep", "-z", "-c", "-I", "--untracked", "-e", "", "--"]);
+    args.extend(paths.iter().map(|p| p.to_string()));
+    args
+}
+
+// No external diff drivers, textconv, index updates, staging or private Git refs.
+fn diff_args(
+    scope: &Scope,
+    baseline: Option<&str>,
+    status: &str,
+    path: &str,
+    context: u32,
+) -> Vec<String> {
+    let unified = format!("--unified={context}");
+    match baseline {
+        Some(baseline) if status != "??" => {
+            let mut args = owned(&["diff", baseline]);
+            if scope.comparison.mode == DiffMode::Commit {
+                args.extend(scope.comparison.commit.clone());
+            }
+            args.extend(owned(&[
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                &unified,
+                "--",
+                path,
+            ]));
+            args
+        }
+        _ => owned(&[
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &unified,
+            "--",
+            "/dev/null",
+            path,
+        ]),
+    }
+}
+
+fn diff_limit(view: &ViewSpec, path: &str) -> usize {
+    if view.large_diff && view.file.as_deref() == Some(path) {
+        MAX_DIFF_OUTPUT
+    } else {
+        MAX_OUTPUT
+    }
+}
+
 // Line counts of new untracked files, without reading them into the snapshot or
 // touching the index. Binary and empty files are absent from grep's output.
 fn untracked_line_counts(
@@ -440,10 +750,8 @@ fn untracked_line_counts(
     paths: &[&String],
 ) -> Result<std::collections::HashMap<String, u32>> {
     let mut counts = std::collections::HashMap::new();
-    for chunk in paths.chunks(200) {
-        let mut args = vec!["grep", "-z", "-c", "-I", "--untracked", "-e", "", "--"];
-        args.extend(chunk.iter().map(|p| p.as_str()));
-        let out = git(scope, &args)?;
+    for chunk in paths.chunks(UNTRACKED_CHUNK) {
+        let out = git(scope, &strs(&untracked_count_args(chunk)))?;
         if out.truncated {
             break;
         }
@@ -461,7 +769,19 @@ fn untracked_line_counts(
 pub(crate) fn hydrate(snapshot: &mut Snapshot, paths: &[String]) -> Result<()> {
     let scope = &snapshot.scope;
     let baseline = snapshot.baseline.as_deref();
-    let unified = format!("--unified={}", snapshot.view.context);
+    let view = &snapshot.view;
+    let batch: Vec<_> = snapshot
+        .files
+        .iter()
+        .filter(|f| !f.loaded && paths.contains(&f.path))
+        .map(|f| {
+            (
+                diff_args(scope, baseline, &f.status, &f.path, view.context),
+                diff_limit(view, &f.path),
+            )
+        })
+        .collect();
+    prefetch(scope, &batch);
     let mut budget = MAX_DIFF_OUTPUT.saturating_sub(
         snapshot
             .files
@@ -481,45 +801,11 @@ pub(crate) fn hydrate(snapshot: &mut Snapshot, paths: &[String]) -> Result<()> {
             continue;
         }
         let path = file.path.as_str();
-        let target = (scope.comparison.mode == DiffMode::Commit)
-            .then_some(scope.comparison.commit.as_deref())
-            .flatten();
-        // No external diff drivers, textconv, index updates, staging or private Git refs.
-        let args = if file.status == "??" || baseline.is_none() {
-            vec![
-                "diff",
-                "--no-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                &unified,
-                "--",
-                "/dev/null",
-                path,
-            ]
-        } else {
-            let mut args = vec!["diff", baseline.ok_or("Missing comparison baseline")?];
-            if let Some(target) = target {
-                args.push(target);
-            }
-            args.extend([
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--no-renames",
-                &unified,
-                "--",
-                path,
-            ]);
-            args
-        };
-        let large = snapshot.view.large_diff && snapshot.view.file.as_deref() == Some(path);
-        let out = git_with_limit(
-            scope,
-            &args,
-            if large { MAX_DIFF_OUTPUT } else { MAX_OUTPUT },
-        )?;
-        if out.code != 0 && !(args.contains(&"--no-index") && out.code == 1) {
+        let args = diff_args(scope, baseline, &file.status, path, view.context);
+        let no_index = args.iter().any(|a| a == "--no-index");
+        let large = view.large_diff && view.file.as_deref() == Some(path);
+        let out = git_with_limit(scope, &strs(&args), diff_limit(view, path))?;
+        if out.code != 0 && !(no_index && out.code == 1) {
             return Err(format!(
                 "Cannot load diff for {}: {}",
                 file.path,
@@ -583,24 +869,54 @@ pub(crate) fn seal(snapshot: &mut Snapshot) -> Result<()> {
     Ok(())
 }
 
-// Anchor validation retains the context in which each note was written, even
-// when the visible preview is collapsed. It never changes the visible rows.
-pub(crate) fn validation(snapshot: &Snapshot, comments: &[crate::Comment]) -> Result<Snapshot> {
-    let mut result = snapshot.clone();
+/// The widest context each commented file was written in, per path.
+pub(crate) fn validation_contexts(
+    comments: &[crate::Comment],
+    branch: Option<&str>,
+) -> std::collections::BTreeMap<String, u32> {
     let mut contexts = std::collections::BTreeMap::<String, u32>::new();
     for comment in comments {
-        if comment.anchor.lines.is_some() && comment.branch == snapshot.branch {
+        if comment.anchor.lines.is_some() && comment.branch.as_deref() == branch {
             let context = contexts.entry(comment.path.clone()).or_default();
             *context = (*context).max(comment.context.min(1_000_000));
         }
     }
-    for (path, context) in contexts {
+    contexts
+}
+
+// Anchor validation retains the context in which each note was written, even
+// when the visible preview is collapsed. It never changes the visible rows.
+pub(crate) fn validation(snapshot: &Snapshot, comments: &[crate::Comment]) -> Result<Snapshot> {
+    let mut result = snapshot.clone();
+    let mut wanted = Vec::new();
+    for (path, context) in validation_contexts(comments, snapshot.branch.as_deref()) {
         let Some(index) = result.files.iter().position(|f| f.path == path) else {
             continue;
         };
         if context <= snapshot.view.context && !result.files[index].truncated {
             continue;
         }
+        wanted.push((index, path, context));
+    }
+    let batch: Vec<_> = wanted
+        .iter()
+        .map(|(index, path, context)| {
+            let file = &snapshot.files[*index];
+            let context = (*context).max(snapshot.view.context);
+            (
+                diff_args(
+                    &snapshot.scope,
+                    snapshot.baseline.as_deref(),
+                    &file.status,
+                    path,
+                    context,
+                ),
+                MAX_DIFF_OUTPUT,
+            )
+        })
+        .collect();
+    prefetch(&snapshot.scope, &batch);
+    for (index, path, context) in wanted {
         let mut expanded = snapshot.clone();
         expanded.files = vec![snapshot.files[index].clone()];
         expanded.files[0].rows.clear();

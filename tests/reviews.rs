@@ -1057,10 +1057,20 @@ impl FakeCore {
         let log = fixture._dir.path().join("calls.jsonl");
         fs::write(&program, r#"#!/usr/bin/env python3
 import json,os,subprocess,sys
+import time
 args=sys.argv[1:]
 with open(os.environ['FAKE_LOG'],'a') as f: f.write(json.dumps(args)+'\n')
+if args[0]=='exec' and os.environ.get('FAKE_REFUSE'):
+    path=os.environ['FAKE_REFUSE']; left=int(open(path).read())
+    if left>0:
+        open(path,'w').write(str(left-1))
+        print(json.dumps({'error':{'kind':'unavailable','message':'16 execs are running already'}})); sys.exit(5)
 if args[0]=='exec':
-    p=subprocess.run(args[args.index('git'):]); sys.exit(p.returncode)
+    start=time.time(); time.sleep(float(os.environ.get('FAKE_DELAY','0')))
+    p=subprocess.run(args[args.index('git'):])
+    if os.environ.get('FAKE_TIMES'):
+        with open(os.environ['FAKE_TIMES'],'a') as f: f.write(f'{start} {time.time()}\n')
+    sys.exit(p.returncode)
 if args[0]=='get':
     print(json.dumps({'state':'live','status':{'state':os.environ.get('FAKE_STATUS','idle'),'app':'opencode'},'foreground':{'cwd':os.environ['FAKE_CWD']}})); sys.exit(0)
 if args[0]=='send':
@@ -1109,6 +1119,43 @@ sys.exit(2)
         assert_eq!(added["ok"], true);
         added
     }
+    /// Sequential batches of `hc exec` calls in one snapshot, with each call
+    /// slowed down as on a high-latency link.
+    fn snapshot_rounds(&self, comparison: Value) -> usize {
+        let times = self.fixture._dir.path().join("times.txt");
+        let _ = fs::remove_file(&times);
+        let request = json!({"op":"snapshot","view":{"file":"file.txt"},
+            "scope":{"repo":self.fixture.repo,"machine":"testserver","comparison":comparison}});
+        let out = Command::new(env!("CARGO_BIN_EXE_herdr-annotator"))
+            .args(["request", &request.to_string()])
+            .env("HERDR_ANNOTATOR_HC", &self.program)
+            .env("HERDR_ANNOTATOR_STATE_DIR", &self.fixture.state)
+            .env("FAKE_LOG", &self.log)
+            .env("FAKE_DELAY", "0.3")
+            .env("FAKE_TIMES", &times)
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["ok"], true, "{value}");
+        let mut calls: Vec<(f64, f64)> = fs::read_to_string(&times)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (a, b) = l.split_once(' ').unwrap();
+                (a.parse().unwrap(), b.parse().unwrap())
+            })
+            .collect();
+        calls.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut rounds, mut first_end) = (0, f64::NEG_INFINITY);
+        for (start, end) in calls {
+            if start >= first_end {
+                rounds += 1;
+                first_end = end;
+            }
+            first_end = first_end.min(end);
+        }
+        rounds
+    }
     fn sends(&self) -> usize {
         fs::read_to_string(&self.log)
             .unwrap()
@@ -1117,6 +1164,39 @@ sys.exit(2)
             .filter(|v| v[0] == "send")
             .count()
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_snapshots_batch_git_queries_into_few_round_trips() {
+    let core = FakeCore::new();
+    core.added();
+    // Uncommitted: refs/HEAD, then the file list with the selected and commented diffs.
+    assert_eq!(core.snapshot_rounds(json!({"mode":"uncommitted"})), 2);
+    git(&core.fixture.repo, &["commit", "-qam", "reviewed work"]);
+    assert_eq!(core.snapshot_rounds(json!({"mode":"commit"})), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_snapshots_wait_for_core_capacity_instead_of_failing() {
+    let core = FakeCore::new();
+    let refuse = core.fixture._dir.path().join("refuse.txt");
+    fs::write(&refuse, "8").unwrap();
+    let request =
+        json!({"op":"snapshot","scope":{"repo":core.fixture.repo,"machine":"testserver"}});
+    let out = Command::new(env!("CARGO_BIN_EXE_herdr-annotator"))
+        .args(["request", &request.to_string()])
+        .env("HERDR_ANNOTATOR_HC", &core.program)
+        .env("HERDR_ANNOTATOR_STATE_DIR", &core.fixture.state)
+        .env("FAKE_LOG", &core.log)
+        .env("FAKE_REFUSE", &refuse)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["data"]["snapshot"]["files"][0]["path"], "file.txt");
+    assert_eq!(fs::read_to_string(&refuse).unwrap(), "0");
 }
 
 #[cfg(unix)]

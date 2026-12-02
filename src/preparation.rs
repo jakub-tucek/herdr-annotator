@@ -13,8 +13,27 @@ pub(crate) struct PreparedReview {
 
 impl PreparedReview {
     pub fn open(state_dir: &Path, scope: &Scope, view: &ViewSpec) -> Result<(Self, Store)> {
-        let mut visible = git::snapshot(scope, view)?;
-        let store = Store::open(state_dir, &visible.scope)?;
+        let mut opened = None;
+        let mut visible = git::snapshot(scope, view, |scope, branch| {
+            let store = Store::open(state_dir, scope)?;
+            let mut planned: git::Speculation = store
+                .comments
+                .iter()
+                .map(|c| (c.path.clone(), None))
+                .collect();
+            planned.extend(
+                git::validation_contexts(&store.comments, branch)
+                    .into_iter()
+                    .filter(|&(_, context)| context > view.context)
+                    .map(|(path, context)| (path, Some(context))),
+            );
+            opened = Some(store);
+            Ok(planned)
+        })?;
+        let store = match opened {
+            Some(store) => store,
+            None => Store::open(state_dir, &visible.scope)?,
+        };
         let paths = store
             .comments
             .iter()

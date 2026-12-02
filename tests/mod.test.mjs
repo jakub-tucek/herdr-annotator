@@ -286,6 +286,36 @@ for (const full of [false, true]) test(`${full ? "full" : "sidebar"} omits repea
   assert.doesNotMatch(text, /General note · sent after|saves this comment|saves · not sent|Saved comments join|Save your draft|Read markers are local|One click submits/);
 });
 
+test("file clicks during a slow load switch at once and queue one follow-up for the latest file", async () => {
+  const h = harness(), pending = [];
+  const files = ["a.rs", "b.rs", "c.rs", "d.rs"].map(path => ({ path, status: " M", rows: [], loaded: false, truncated: false }));
+  h.state.reply = request => {
+    const data = h.snapshot();
+    data.snapshot.files = files.map(f => ({ ...f, loaded: f.path === (request.view.file ?? "a.rs") }));
+    data.snapshot.scope.machine = "manjaro";
+    if (!h.state.slow) return { code: 0, stdout: JSON.stringify({ ok: true, data }) };
+    return new Promise(resolve => pending.push(() => resolve({ code: 0, stdout: JSON.stringify({ ok: true, data }) })));
+  };
+  h.mod.init({}, h.cx); await h.drain();
+  const loads = () => h.requests.filter(r => r.op === "snapshot");
+  h.state.slow = true; const before = loads().length;
+  h.mod.selectFile("b.rs", h.cx); await new Promise(setImmediate);
+  h.mod.selectFile("c.rs", h.cx); h.mod.selectFile("d.rs", h.cx); await new Promise(setImmediate);
+  assert.equal(h.mod.open, "d.rs", "the latest click shows at once");
+  assert.equal(loads().length - before, 1, "one load at a time");
+  h.nodes.length = 0; h.mod.render(h.cx);
+  assert.ok(h.nodes.some(n => n.id === "diff-loading" && n.children.includes("Loading diff from manjaro…")));
+  pending[0](); await new Promise(setImmediate); await new Promise(setImmediate);
+  assert.equal(loads().length - before, 2, "rapid clicks collapse into one follow-up");
+  assert.equal(loads().at(-1).view.file, "d.rs");
+  assert.equal(h.mod.open, "d.rs", "the stale reply does not move the selection back");
+  pending[1](); await h.drain();
+  assert.equal(h.mod.busy, false);
+  assert.equal(h.mod.data.snapshot.files.find(f => f.path === "d.rs").loaded, true);
+  h.nodes.length = 0; h.mod.render(h.cx);
+  assert.ok(!h.nodes.some(n => n.id === "diff-loading"));
+});
+
 test("switching worktrees supersedes a pending snapshot without waiting for the old remote", async () => {
   const h = harness(), pending = [];
   h.state.reply = request => {
