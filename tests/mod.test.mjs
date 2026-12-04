@@ -286,6 +286,21 @@ for (const full of [false, true]) test(`${full ? "full" : "sidebar"} omits repea
   assert.doesNotMatch(text, /General note · sent after|saves this comment|saves · not sent|Saved comments join|Save your draft|Read markers are local|One click submits/);
 });
 
+test("code rows are painted, with an untinted native text view only as a clipped overlay", async () => {
+  const h = harness(); h.mod.init({}, h.cx); await h.drain();
+  const t = { foreground: "#ffffff" };
+  h.nodes.length = 0;
+  h.mod.codeText({ kind: "add", old: null, new: 7, text: "\t});" }, null, t, null);
+  assert.ok(h.nodes.some(n => n.children.includes("    });")), "the row paints its own text with tabs expanded");
+  assert.ok(h.nodes.some(n => n.id?.startsWith("code-source-")), "a native overlay keeps selection and copy");
+  const html = h.state.textViews.at(-1).html;
+  assert.ok(!html.includes("<pre>"), "<pre> draws a tinted, taller block");
+  assert.equal(html, "<span>\u00a0\u00a0\u00a0\u00a0});</span>");
+  h.nodes.length = 0;
+  h.mod.codeText({ kind: "context", old: 4, new: 4, text: "" }, null, t, null);
+  assert.ok(!h.nodes.some(n => n.children.length), "empty rows need no painted layer");
+});
+
 test("file clicks during a slow load switch at once and queue one follow-up for the latest file", async () => {
   const h = harness(), pending = [];
   const files = ["a.rs", "b.rs", "c.rs", "d.rs"].map(path => ({ path, status: " M", rows: [], loaded: false, truncated: false }));
@@ -450,7 +465,7 @@ test("Copy diff/selection works during refresh without losing source text or dra
   assert.equal(h.mod.selection.side, "old"); assert.equal(h.requests.length, before);
 });
 
-test("plain and highlighted diff source use selectable native text", async () => {
+test("plain and highlighted diff source use selectable native text aligned with the painted layer", async () => {
   const h = harness(); h.mod.init({}, h.cx); await h.drain();
   const row = { kind: "add", old: null, new: 2, text: '\t  const value = "<img src=x>"; λ & value' };
   for (const syntax of [false, true]) {
@@ -460,11 +475,11 @@ test("plain and highlighted diff source use selectable native text", async () =>
     const view = h.state.textViews.find(v => v.id.startsWith("code-source-"));
     assert.ok(view, "code must have native text selection, not separate token divs");
     assert.equal(h.nodes.find(n => n.id === view.id).selectable, true);
-    assert.ok(view.html.includes("&lt;img&#32;src=x&gt;"));
-    assert.ok(!view.html.includes("<img"));
-    const decoded = view.html.replace(/^<pre>|<\/pre>$/g, "").replace(/&#32;/g, " ").replace(/&#9;/g, "\t")
+    assert.ok(view.html.includes("&lt;img\u00a0src=x&gt;"));
+    assert.ok(!view.html.includes("<img") && !view.html.includes("<pre>"));
+    const decoded = view.html.replace(/^<span>|<\/span>$/g, "").replace(/\u00a0/g, " ")
       .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
-    assert.equal(decoded, row.text, "native selection must retain exact source whitespace and Unicode");
+    assert.equal(decoded, row.text.replace("\t", "    "), "native text lines up with the painted text, Unicode intact");
   }
 });
 

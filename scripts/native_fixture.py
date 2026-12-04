@@ -12,6 +12,7 @@ parser.add_argument("--parent", help="Parent directory for temporary fixture art
 parser.add_argument("--open", action="store_true", help="Open one preview mod tab in the current space")
 parser.add_argument("--states", action="store_true", help="Include an outdated note and a wrapped code line")
 parser.add_argument("--full", action="store_true", help="Show the standalone full review")
+parser.add_argument("--tabs", action="store_true", help="Indent changed code with tabs, including uncolored rows")
 parser.add_argument("--offline", action="store_true", help="Simulate an unreachable helper without contacting a remote machine")
 args = parser.parse_args()
 root = Path(tempfile.mkdtemp(prefix="herdr-annotator-native-", dir=args.parent))
@@ -30,6 +31,9 @@ git("add", ".")
 git("commit", "-m", "fixture baseline")
 git("branch", "develop")
 source.write_text('pub fn fee(amount: u64) -> u64 {\n    amount / 100\n}\n')
+if args.tabs:
+    source.write_text('pub fn fee(amount: u64) -> u64 {\n\tamount / 100\n}\n\n'
+                      'fn plain() {\n\tcall(\n\t\trent,\n\t\t\tcharges,\n\t\t[],\n\t});\n}\n')
 (repo / "README.md").write_text("# Review fixture\n\nThis is disposable test data, not a real project.\n")
 binary = Path(__file__).resolve().parents[1] / "target/release/herdr-annotator"
 helper = root / "helper"

@@ -8,7 +8,7 @@ import { DraftLifecycle } from "./draft.js";
 import { GithubRefresh } from "./github-refresh.js";
 import { reviewLocation } from "./review.js";
 import { UpdateController } from "./updates.js";
-import { escapeText, copiedDiff, copiedSelection, contextGaps } from "./review.js";
+import { escapeText, copiedDiff, copiedSelection, contextGaps, expandTabs } from "./review.js";
 import { reviewOrderKey, orderedReviewFiles, existingReviewTab, deliveryBlocker, reviewTargetReady, reviewedDraft, agentWaiting, reviewTotals, editorLine, editorArgs, rangeText, entryText, dragSide } from "./review.js";
 
 function location() {
@@ -780,18 +780,20 @@ export default class Annotator extends View {
     const tokens = this.syntax ? highlights?.get(`${source}:${row[source]}`) : null;
     const colors = { keyword: t.ansi5, string: t.ansi2, comment: t.muted,
       number: t.ansi3, literal: t.ansi3, function: t.ansi4, type: t.ansi6, property: t.ansi4, plain: t.foreground };
-    // Entity-encode whitespace before HTML minification. Literal spaces/tabs
-    // (even in <pre>) are collapsed by the installed native renderer.
-    const body = escapeText(row.text).replace(/ /g, "&#32;").replace(/\t/g, "&#9;");
+    const painted = expandTabs(tokens?.some(token => token.kind !== "plain") ? tokens : [{ text: row.text, kind: "plain" }]);
+    // The native renderer collapses ordinary spaces and draws <pre> as a
+    // tinted, taller block, so the selection layer is an inline span with
+    // non-breaking spaces. Both layers expand tabs the same way to line up.
+    const body = escapeText(painted.map(token => token.text).join("")).replace(/ /g, "\u00a0");
     const id = `code-source-${JSON.stringify([this.open, source, row[source]])}`;
-    const text = TextView.html(id, `<pre>${body}</pre>`).selectable(true).scrollable(false).min_w(0)
+    const text = TextView.html(id, `<span>${body}</span>`).selectable(true).scrollable(false).min_w(0)
       .font_family(settings().font ?? "JetBrains Mono").text_size(this.full ? 13 : 12);
-    if (!tokens?.some(token => token.kind !== "plain")) return text.flex_1();
-    // Native HTML ignores foreground-color spans. Keep lexical colors in the
-    // painted layer and use one exact-text native surface as its hit target.
-    return div().relative().flex_1().min_w(0)
+    if (!row.text) return text.flex_1();
+    // Native HTML ignores foreground-color spans. Paint the text ourselves and
+    // keep the native view only as the selection and copy target.
+    return div().relative().overflow_hidden().flex_1().min_w(0)
       .child(h_flex().w_full().min_w(0).flex_wrap().items_start().gap(0)
-        .children(tokens.map(token => div().max_w("100%").text_color(colors[token.kind] ?? t.foreground).child(token.text))))
+        .children(painted.map(token => div().max_w("100%").text_color(colors[token.kind] ?? t.foreground).child(token.text))))
       .child(text.absolute().inset_0().w_full().text_color("#00000000"));
   }
 

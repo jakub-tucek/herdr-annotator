@@ -421,3 +421,16 @@ export function savedBaseChoice(value) {
   }
   return { base: typeof value?.base === "string" ? value.base : null, explicit: value?.explicit === true };
 }
+
+// Expands tabs to the next multiple of `width` columns across token boundaries.
+export function expandTabs(tokens, width = 4) {
+  let column = 0;
+  return tokens.map(token => {
+    let text = "";
+    for (const char of token.text) {
+      if (char === "\t") { const pad = width - (column % width); text += " ".repeat(pad); column += pad; }
+      else { text += char; column += 1; }
+    }
+    return { ...token, text };
+  });
+}

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, visibleComments, unreadItems, snapshotFailure, diffReaderEntries, splitRows, contextGaps, reviewTargetReady, reviewTotals, editorLine, editorArgs, rangeText, entryText, dragSide, searchMatches, fullPreferences, shortRelativeDate } from "../mods/annotator/review.js";
+import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, visibleComments, unreadItems, snapshotFailure, diffReaderEntries, splitRows, contextGaps, reviewTargetReady, reviewTotals, editorLine, editorArgs, rangeText, entryText, dragSide, searchMatches, fullPreferences, shortRelativeDate, expandTabs } from "../mods/annotator/review.js";
 
 test("fullPreferences accepts commit mode and migrates legacy last_commit", () => {
   assert.equal(fullPreferences({ mode: "commit" }).mode, "commit");
@@ -209,4 +209,9 @@ test("file statistics and comment locations make anchors legible", () => {
   assert.equal(commentLocation({ position: { side: "new", start: 2, end: 4 } }), "L2–4");
   assert.equal(commentLocation({ stale: true, anchor: { lines: { selection: { side: "old", start: 3, end: 3 } } } }), "Was old L3");
   assert.equal(commentLocation({ position: null }), "File comment");
+});
+
+test("tabs expand to the same columns across syntax tokens", () => {
+  assert.deepEqual(expandTabs([{ text: "\tab", kind: "plain" }, { text: "\tc", kind: "string" }]),
+    [{ text: "    ab", kind: "plain" }, { text: "  c", kind: "string" }]);
 });
