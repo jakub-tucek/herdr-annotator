@@ -1704,7 +1704,7 @@ test("semantic variables paint with the generated palette for the theme", async 
   const tokens = new Map([["new:2", [{ kind: "variable", slot: 0, text: "count" }, { kind: "plain", text: " + " }, { kind: "variable", slot: 1, text: "other" }]]]);
   for (const is_dark of [true, false]) {
     h.nodes.length = 0;
-    h.mod.codeText(row, null, { foreground: "#ffffff", is_dark }, tokens);
+    h.mod.codeText(row, null, { foreground: "#ffffff", background: is_dark ? "#111111" : "#fafafa" }, tokens);
     const colors = h.nodes.map(n => n.textColor).filter(Boolean);
     assert.ok(colors.includes(syntax.identifierColor(0, is_dark)), `slot 0 on ${is_dark ? "dark" : "light"}`);
     assert.ok(colors.includes(syntax.identifierColor(1, is_dark)));
