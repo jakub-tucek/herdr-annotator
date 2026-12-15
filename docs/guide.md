@@ -109,7 +109,7 @@ that source binding or enable the full presentation.
 The footer identifies the bound session and its status. Focusing the composer
 keeps the last focused chat from that tab. With multiple chats, focus the intended
 one first; another tab is never chosen automatically. Each click resolves the
-current chat again. Idle and working sessions can receive reviews. Blocked,
+current chat again. Idle, done, and working sessions can receive reviews. Blocked,
 unknown, and unreported sessions cannot receive them.
 
 In full review, **View options** contains ordering, unread/history filters, syntax,
@@ -189,11 +189,13 @@ to the review; the separate full-width Send action submits the saved batch.
   persist across reloads. The file list can still collapse.
 - **+20 context** expands unchanged lines around every hunk in the selected
   file. **Full context** requests the whole file, subject to preview limits;
-  **Collapse** returns to three context lines. Unchanged lines accept comments.
+  **Collapse** returns to three context lines. **Show more context** between hunks
+  also adds 20 lines, for the whole file. Unchanged lines accept comments.
   Saved anchors are validated with their original context even when collapsed.
 
 The sidebar header has three rows: title/branch with **↗** and Refresh, view tabs,
-then **Files** with a comparison dropdown and branch base. No duplicate scope caption.
+then **Files** with **Local · Commit · Branch** buttons. The commit or base picker
+sits below them.
 
 ### Full review tab
 
@@ -207,6 +209,14 @@ columns. Split-mode clicks anchor the actual old/new side; blank padding cannot
 receive annotations. Shift-click extends a range. Diff rows wrap and render on
 demand; existing preview limits still apply. Previous/next file buttons navigate
 without loading every file's diff. Comments and GitHub remain available as views.
+
+**⌘F / Ctrl+F** or **Find** searches the open diff. Enter and Shift+Enter step
+through matches; Esc closes. Diffs over 1,500 rows highlight matches without
+scrolling to them.
+
+Right-click a file in the list to copy its relative or absolute path, or open it
+in VS Code at the selected or first changed line. Remote checkouts open through
+VS Code Remote-SSH.
 
 Sending stays bound to the source agent, even when another chat gains focus.
 If that agent disappears, Send disables rather than choosing a replacement.
@@ -231,8 +241,8 @@ bounded; full review colors only the visible rows.
 
 ### Edit, delete, and quick questions
 
-Click a saved inline comment to open its **Copy**, **Edit**, and **Delete…**
-actions. Clicking does not enter editing automatically, so its text stays
+Click **Edit** on an inline comment, or click the comment to open its **Copy**,
+**Edit**, and **Delete…** actions. Clicking does not enter editing automatically, so its text stays
 available for selection.
 When several notes share a line, clicking their group opens individual action
 cards; choose **Edit** on the note you want. Saving and filtering notes keep
@@ -272,8 +282,8 @@ Comments and GitHub reply bodies support native text selection and
 thread** includes the thread's authors and replies. Dragging inline text does
 not open its action panel or start editing.
 
-Source rows are virtualized review targets, not one continuous selectable
-document. Open **Copy…** for the diff preview, selected old/new source lines,
+Drag over code and press **⌘C / Ctrl+C** to copy it, or select a line range and
+use **Copy lines**. Open **Copy…** for the diff preview, selected old/new source lines,
 the file path, checkout path, or all saved local comments. **Copy branch** copies
 the exact branch name; branch headers and full-review checkout/file paths also
 support native selection.
@@ -394,7 +404,8 @@ origin/upstream repository on github.com. It uses local `gh` credentials,
 polls every five minutes, and **Refresh** forces a new fetch. Remote checkouts
 still use the app machine's `gh`; no helper installation there is needed.
 
-**Fix thread** sends only that thread to the open idle or working agent session.
+**Fix thread** sends only that thread to the open idle, done, or working agent
+session. Unfinished comments, the general note, and queued threads stay untouched.
 **Add to review** queues it alongside local comments for one-click batch
 delivery or export. Threads include reviewer replies and stored diff context.
 New replies require reselection; resolved, incomplete, sent or uncertain thread
@@ -438,15 +449,17 @@ The only program-input write is an explicit click on Send.
 
 ## Limits
 
-- Working tree against HEAD or branch merge-base; unborn repos support Uncommitted.
-  No arbitrary commit-range/last-turn scopes yet.
+- Working tree against HEAD or branch merge-base, or a single commit. Unborn repos
+  support Uncommitted. No commit-range or last-turn scopes yet.
 - No file-count cutoff. Git metadata output is capped at 8 MiB and fails clearly
-  rather than silently cutting the list. 2 MiB total preview, 512 KiB diff output,
-  2,000 rows/file and 8 KiB/line. Limits show a warning; file notes still work.
+  rather than silently cutting the list.
+- Diffs over 512 KiB or 2,000 rows stay hidden until you click **Load large diff**,
+  which shows up to 8 MiB and 50,000 rows. Diffs with lines over 8 KiB are not
+  shown. File notes still work in every case. The sidebar pages through 500 rows.
 - Binary/mode-only/submodule entries are metadata-only. UTF-8 paths/text only;
   unsupported command output fails with an error instead of lossy anchors.
-- 500 notes/worktree, 16 KiB/note, 64 KiB feedback batch. No delete/archive UI
-  yet; resolved notes stay in history.
+- 500 notes/worktree, 16 KiB/note, 64 KiB feedback batch. Resolved notes stay in
+  history.
 - Long code lines wrap in the panel, not edit or truncate the source. This is a
   review panel, not an editor. Export includes the exact anchored source text.
 - Automatic Git refresh every 15 seconds, paused while a draft is nonempty.
@@ -499,6 +512,9 @@ python3 scripts/native_fixture.py --states --open
 python3 scripts/native_fixture.py --full --open
 ```
 
-This opens one preview tab, creates no terminal/agent, and never sends feedback.
+Capture the demo screenshots on macOS with
+`python3 scripts/catalog_screenshots.py --output <temporary-directory>`.
+
+The fixture opens one preview tab, creates no terminal/agent, and never sends feedback.
 Close only that preview tab afterwards. `preview.png` shows this fixture, not
 private repository contents.
