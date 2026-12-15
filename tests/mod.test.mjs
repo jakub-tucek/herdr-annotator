@@ -286,6 +286,24 @@ for (const full of [false, true]) test(`${full ? "full" : "sidebar"} omits repea
   assert.doesNotMatch(text, /General note · sent after|saves this comment|saves · not sent|Saved comments join|Save your draft|Read markers are local|One click submits/);
 });
 
+test("inline comments in full review have an Edit button and keep their own text selection", async () => {
+  const h = harness(); h.state.props = { presentation: "full" };
+  h.mod.init({}, h.cx); await h.drain(); h.mod.eagerRowLimit = 1500;
+  h.nodes.length = 0; h.mod.render(h.cx);
+  const commentRow = h.nodes.find(n => n.id === "entry-notes-row-0");
+  assert.ok(commentRow, "comment entry renders as an eager row");
+  assert.equal(commentRow.events.on_mouse_up, undefined, "drag-copy must not take focus from comment text");
+  assert.ok(h.nodes.find(n => n.id === "entry-row-0").events.on_mouse_up, "code rows keep drag-copy");
+  let stopped = false;
+  h.nodes.find(n => n.id === "inline-edit-note1").events.on_click(null, { ...h.cx, stop_propagation() { stopped = true; } });
+  assert.equal(stopped, true, "the row behind must not treat Edit as opening the comment");
+  assert.equal(h.mod.editDraft?.id, "note1");
+  h.nodes.length = 0; h.mod.render(h.cx);
+  assert.ok(!h.nodes.some(n => n.id === "inline-edit-note1"), "no second Edit while editing");
+  h.mod.edits.clear(); h.mod.eagerRowLimit = 0; h.nodes.length = 0; h.mod.render(h.cx);
+  assert.ok(!h.nodes.some(n => n.id === "inline-edit-note1"), "lazy list rows cannot hold handlers");
+});
+
 test("code rows are painted, with an untinted native text view only as a clipped overlay", async () => {
   const h = harness(); h.mod.init({}, h.cx); await h.drain();
   const t = { foreground: "#ffffff" };

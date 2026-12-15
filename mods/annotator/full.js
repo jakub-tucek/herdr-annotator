@@ -42,14 +42,20 @@ function diffRow(row, split, selection, t, font, marks, self, highlights) {
     .when(!split, el => el.child(codeCell(row, null, selection, t, marks, self, highlights)));
 }
 
-function inlineNote(comment, active, t, self) {
+// `interactive` is false inside the lazy list, whose rows cannot hold handlers.
+function inlineNote(comment, active, t, self, interactive) {
   const status = commentStatus(comment);
+  const editable = interactive && !comment.resolved && !comment.delivery && self.editDraft?.id !== comment.id;
   return v_flex().id(`full-inline-${comment.id}`).mx(10).my(4).p(8).gap(4).rounded(6).bg(t.surface)
     .border_1().border_color(active ? t.accent : t.border).cursor_pointer()
     .child(h_flex().gap(8).items_center().text_size(11)
       .child(div().text_color(comment.read ? t.dim : t.accent).child(comment.read ? "Read" : "● Unread"))
       .child(div().flex_1().text_color(t.muted).child(commentLocation(comment)))
-      .child(div().text_color(t[status.tone]).child(status.label)))
+      .child(div().text_color(t[status.tone]).child(status.label))
+      // The selectable body swallows clicks, so editing needs its own button.
+      .when(editable, el => el.child(self.button(`inline-edit-${comment.id}`, "Edit", cx => {
+        cx.stop_propagation(); self.beginEdit(comment, cx);
+      }, !self.hasDraft()))))
     .child(self.selectableText(`inline-body-${comment.id}`, comment.body).text_size(12));
 }
 
@@ -97,7 +103,7 @@ export function renderFull(self, cx) {
   const renderRow = entry => {
     if (entry.gap) return div().w_full().min_h(30).px(14).py(6).bg(t.raised).text_color(t.accent).cursor_pointer().child(entry.gap);
     if (entry.row) return diffRow(entry.row, split, selection, t, font, marks, self, highlights);
-    return entry.comments.length ? v_flex().children(entry.comments.map(comment => inlineNote(comment, comment.id === self.activeComment, t, self))) : div().h(0);
+    return entry.comments.length ? v_flex().children(entry.comments.map(comment => inlineNote(comment, comment.id === self.activeComment, t, self, eager))) : div().h(0);
   };
   const itemClick = (key, cx) => {
     if (!file || self.open !== file.path || self.data?.snapshot.revision !== snapshot.revision) return;
@@ -151,8 +157,10 @@ export function renderFull(self, cx) {
   const rowsView = eager
     ? v_flex().id(listId).size_full().overflow_y_scroll().track_scroll(self.diffScroll).children(entries.map((entry, index) => div().id(`entry-${entry.key}`).w_full()
       .on_click((_e, cx) => itemClick(entry.key, cx))
-      .on_mouse_down("left", event => self.dragStart(index, event))
-      .on_mouse_up("left", event => self.dragEnd(index, event, side => entries.map(entry => entryText(entry, side))))
+      // Comment text keeps its own native selection; drag-copy is for code rows.
+      .when(!entry.comments, el => el
+        .on_mouse_down("left", event => self.dragStart(index, event))
+        .on_mouse_up("left", event => self.dragEnd(index, event, side => entries.map(entry => entryText(entry, side)))))
       .on_mouse_down("right", (event, cx) => itemSecondary(entry.key, event, cx))
       .child(renderEntry(entry, index))))
     : list(listId, entries.length, index => entries[index].key, index => renderEntry(entries[index], index))
