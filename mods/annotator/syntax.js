@@ -201,6 +201,14 @@ export function colorIdentifiers(highlights, path) {
   return result;
 }
 
+// Herdr's theme() has colors only, no light/dark flag.
+export function isDarkColor(color) {
+  const hex = /^#([\da-f]{6})/i.exec(color ?? "")?.[1];
+  if (!hex) return true;
+  const n = parseInt(hex, 16);
+  return 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255) < 128;
+}
+
 // Twelve hues; stepping 5/12 of the wheel per slot keeps neighbouring slots far
 // apart. Pastel on dark themes, deep on light ones, for contrast either way.
 export function identifierColor(slot, dark) {

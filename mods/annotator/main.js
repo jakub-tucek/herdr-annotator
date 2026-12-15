@@ -3,7 +3,7 @@ import { v_flex, h_flex, v_resizable, resizable_panel, v_virtual_list, Scrollbar
 import { spaces, panes, focused, agents, exec, home, props, theme, settings, shared, setShared, run, layout, appHome, watchFolder, machines, nextCommand } from "herdr";
 import { selectionFor, selectionPayload, selected, inlineAt, pendingComments, sessionTarget, fileStats, pathParts, commentStatus, commentLocation, reviewSummary, sendHint, unreadItems, visibleComments, layoutSidebar, reviewSidebarTransition, fullPreferences, snapshotFailure, needsFreshSnapshot, savedBaseChoice, shortRelativeDate } from "./review.js";
 import { renderFull } from "./full.js";
-import { highlightDiff, colorIdentifiers, identifierColor } from "./syntax.js";
+import { highlightDiff, colorIdentifiers, identifierColor, isDarkColor } from "./syntax.js";
 import { DraftLifecycle } from "./draft.js";
 import { GithubRefresh } from "./github-refresh.js";
 import { reviewLocation } from "./review.js";
@@ -781,6 +781,7 @@ export default class Annotator extends View {
     const tokens = this.syntax ? highlights?.get(`${source}:${row[source]}`) : null;
     const colors = { keyword: t.ansi5, string: t.ansi2, comment: t.muted,
       number: t.ansi3, literal: t.ansi3, function: t.ansi4, type: t.ansi6, property: t.ansi4, plain: t.foreground };
+    const dark = isDarkColor(t.background);
     const painted = expandTabs(tokens?.some(token => token.kind !== "plain") ? tokens : [{ text: row.text, kind: "plain" }]);
     // The native renderer collapses ordinary spaces and draws <pre> as a
     // tinted, taller block, so the selection layer is an inline span with
@@ -795,7 +796,7 @@ export default class Annotator extends View {
     return div().relative().overflow_hidden().flex_1().min_w(0)
       .child(h_flex().w_full().min_w(0).flex_wrap().items_start().gap(0)
         .children(painted.map(token => div().max_w("100%").text_color(token.kind === "variable"
-          ? identifierColor(token.slot, t.is_dark !== false) : colors[token.kind] ?? t.foreground).child(token.text))))
+          ? identifierColor(token.slot, dark) : colors[token.kind] ?? t.foreground).child(token.text))))
       .child(text.absolute().inset_0().w_full().text_color("#00000000"));
   }
 
