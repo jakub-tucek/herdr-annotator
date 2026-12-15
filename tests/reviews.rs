@@ -1061,9 +1061,11 @@ import time
 args=sys.argv[1:]
 with open(os.environ['FAKE_LOG'],'a') as f: f.write(json.dumps(args)+'\n')
 if args[0]=='exec' and os.environ.get('FAKE_REFUSE'):
-    path=os.environ['FAKE_REFUSE']; left=int(open(path).read())
+    import fcntl
+    with open(os.environ['FAKE_REFUSE'],'r+') as f:
+        fcntl.flock(f,fcntl.LOCK_EX); left=int(f.read())
+        if left>0: f.seek(0); f.truncate(); f.write(str(left-1))
     if left>0:
-        open(path,'w').write(str(left-1))
         print(json.dumps({'error':{'kind':'unavailable','message':'16 execs are running already'}})); sys.exit(5)
 if args[0]=='exec':
     start=time.time(); time.sleep(float(os.environ.get('FAKE_DELAY','0')))
