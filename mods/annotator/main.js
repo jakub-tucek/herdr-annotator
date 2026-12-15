@@ -515,7 +515,7 @@ export default class Annotator extends View {
             })
             .tooltip(`${c.sha}\n${c.subject}${c.relative_date ? `\n${c.relative_date}` : ""}`)
             .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(active ? "✓" : ""))
-            .child(div().flex_none().font_family(settings().font ?? "JetBrains Mono").text_size(11).text_color(active ? t.accent : t.muted).child(c.short_sha.slice(0, 7)))
+            .child(div().flex_none().font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(active ? t.accent : t.muted).child(c.short_sha.slice(0, 7)))
             .when(isHead, el => el.child(this.badge("Latest", active ? t.accent : t.muted, active ? t.accent + "22" : t.raised)))
             .child(div().flex_1().min_w(0).truncate().child(c.subject))
             .when(Boolean(c.relative_date), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(shortRelativeDate(c.relative_date))));
@@ -789,7 +789,7 @@ export default class Annotator extends View {
     const body = escapeText(painted.map(token => token.text).join("")).replace(/ /g, "\u00a0");
     const id = `code-source-${JSON.stringify([this.open, source, row[source]])}`;
     const text = TextView.html(id, `<span>${body}</span>`).selectable(true).scrollable(false).min_w(0)
-      .font_family(settings().font ?? "JetBrains Mono").text_size(this.full ? 13 : 12);
+      .font_family(settings().font_family ?? "JetBrains Mono").text_size(this.full ? 13 : 12);
     if (!row.text) return text.flex_1();
     // Native HTML ignores foreground-color spans. Paint the text ourselves and
     // keep the native view only as the selection and copy target.
@@ -1522,7 +1522,7 @@ export default class Annotator extends View {
       const active = selected(row, this.selection);
       const selectable = !file.truncated && (row.old != null || row.new != null);
       const code = h_flex().id(`diff-${i}`).w_full().min_h(25).py(3).flex_none().gap(5).pr(8).items_start()
-        .font_family(settings().font ?? "JetBrains Mono").text_size(12)
+        .font_family(settings().font_family ?? "JetBrains Mono").text_size(12)
         .border_l(3).border_color(active ? t.accent : t.background)
         .when(row.kind === "hunk", el => el.bg(t.raised).text_color(t.dim))
         .when(row.kind === "add", el => el.bg(t.ansi2 + "16"))

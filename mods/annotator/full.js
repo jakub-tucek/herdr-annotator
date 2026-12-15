@@ -60,7 +60,7 @@ function inlineNote(comment, active, t, self, interactive) {
 }
 
 export function renderFull(self, cx) {
-  const t = theme(), font = settings().font ?? "JetBrains Mono";
+  const t = theme(), font = settings().font_family ?? "JetBrains Mono";
   const data = self.data, snapshot = data?.snapshot, files = self.reviewFiles(snapshot), allComments = data?.comments ?? [];
   const comments = visibleComments(allComments, self.showResolved);
   const draftPaths = self.draftPaths();
