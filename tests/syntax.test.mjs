@@ -174,3 +174,11 @@ test("Markdown underscores inside words are not emphasis", () => {
   assert.ok(tokens.every(t => t.kind === "plain"));
   assert.ok(kinds(syntaxTokens("a __strong__ word", "markdown"), "type").includes("__strong__"));
 });
+
+test("inline code written with three backticks does not open a fence", () => {
+  const state = {};
+  const tokens = syntaxTokens("```npm test``` runs tests", "markdown", state);
+  assert.ok(!state.fence);
+  assert.deepEqual(kinds(tokens, "string"), ["```npm test```"]);
+  assert.deepEqual(syntaxTokens("# heading", "markdown", state).map(t => t.kind), ["keyword"]);
+});

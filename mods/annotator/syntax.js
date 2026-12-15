@@ -146,7 +146,9 @@ function markdownTokens(text, state) {
     if (closes) state.fence = null;
     return whole(closes ? "comment" : "string");
   }
-  if (fence) { state.fence = fence[1]; return whole("comment"); }
+  // A backtick fence cannot have backticks after it: ```code``` is inline.
+  const opens = fence && !(fence[1][0] === "`" && fence[2].includes("`"));
+  if (opens) { state.fence = fence[1]; return whole("comment"); }
   if (/^\s{0,3}#{1,6}(?:\s|$)/.test(text)) return whole("keyword");
   if (/^\s{0,3}>/.test(text)) return whole("comment");
   const tokens = [];
