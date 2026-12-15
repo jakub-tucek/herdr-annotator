@@ -241,12 +241,11 @@ pub(crate) fn run(command: &mut Command, limit: usize) -> Result<Output> {
     running.1 = true;
     // A byte cap may split the final UTF-8 character. Drop only that incomplete
     // suffix; invalid bytes within the captured output still fail strictly.
-    if stdout.truncated {
-        if let Err(error) = std::str::from_utf8(&stdout.bytes) {
-            if error.error_len().is_none() {
-                stdout.bytes.truncate(error.valid_up_to());
-            }
-        }
+    if stdout.truncated
+        && let Err(error) = std::str::from_utf8(&stdout.bytes)
+        && error.error_len().is_none()
+    {
+        stdout.bytes.truncate(error.valid_up_to());
     }
     let text = String::from_utf8(stdout.bytes)
         .map_err(|_| format!("Non-UTF-8 command output: {}", diagnostics.trim()))?;
