@@ -895,14 +895,14 @@ export default class Annotator extends View {
       this.githubRefresh.invalidate();
       this.view = ["comments", "github"].includes(props()?.view) ? props().view : "diff";
     } else if (this.editor.value().trim() && !navigating) {
-      if (!(force && this.snapshotError)) { this.notice = "Save or cancel your draft before refreshing."; cx.notify(); return; }
+      if (!(force && this.snapshotError)) { this.notice = "Save or cancel your draft before refreshing."; this.redraw(cx); return; }
     }
     const current = location();
     if (!current.scope.repo) {
-      this.error = null; this.snapshotError = { kind: "not-repository" }; cx.notify(); return;
+      this.error = null; this.snapshotError = { kind: "not-repository" }; this.redraw(cx); return;
     }
     if (!force && this.machineUnavailable(current.scope)) {
-      this.snapshotFailed(`Machine ${current.scope.machine} is unavailable`, current.scope); cx.notify(); return;
+      this.snapshotFailed(`Machine ${current.scope.machine} is unavailable`, current.scope); this.redraw(cx); return;
     }
     const context = this.context;
     const token = {}; this.snapshotRequest = token;
@@ -913,8 +913,10 @@ export default class Annotator extends View {
     };
     const request = { op: "snapshot", scope: { ...current.scope, comparison }, view: { file: this.open, context: this.contextLines, large_diff: this.largeDiffs?.has(this.navigationKey()) ?? false } };
     this.busy = true;
+    const rendering = this.rendering;
     cx.spawn(async cx => {
       try {
+        if (rendering) await null;
         if (this.snapshotRequest !== token) return;
         this.ensureReviewNote(context);
         const data = await this.request(request);
@@ -1401,12 +1403,12 @@ export default class Annotator extends View {
       const expand = !this.editor.value().trim() && context > this.contextLines;
       if (expand) this.contextLines = context;
       if (expand || !this.data?.snapshot.files.find(file => file.path === path)?.loaded) this.refresh(cx, false, true);
-      cx.notify(); return;
+      this.redraw(cx); return;
     }
     this.stashNavigationDraft(); this.open = path; this.activeComment = null; this.activeCommentIds = null;
     this.contextLines = context;
     this.notice = this.restoreNavigationDraft() ? "Unfinished comment restored for this file and comparison." : null;
-    this.view = "diff"; this.refresh(cx, false, true); cx.notify();
+    this.view = "diff"; this.refresh(cx, false, true); this.redraw(cx);
   }
 
   // Native text highlights on drag, but keyboard focus stays on the review
@@ -1556,7 +1558,17 @@ export default class Annotator extends View {
     return result;
   }
 
+  // Drawing can discover a new checkout (its source tab closed, say) and start a
+  // refresh. Herdr forbids cx.notify() and new input states until it finishes.
   render(cx) {
+    this.rendering = true;
+    try { return this.renderView(cx); }
+    finally { this.rendering = false; }
+  }
+
+  redraw(cx) { if (!this.rendering) cx.notify(); }
+
+  renderView(cx) {
     this.publishUpdateState();
     if (this.updates?.running) return this.updateScreen();
     this.syncSidebar();

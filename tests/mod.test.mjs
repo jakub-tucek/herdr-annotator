@@ -350,6 +350,23 @@ test("file clicks during a slow load switch at once and queue one follow-up for 
   assert.ok(!h.nodes.some(n => n.id === "diff-loading"));
 });
 
+test("a context change found while drawing refreshes without notifying or creating inputs mid-draw", async () => {
+  const h = harness(); h.mod.init({}, h.cx); await h.drain();
+  let drawing = false; const violations = [];
+  const draw = () => {
+    drawing = h.state.forbidNewInputs = true;
+    try { h.mod.render(h.cx); } finally { drawing = h.state.forbidNewInputs = false; }
+  };
+  h.cx.notify = () => { if (drawing) { violations.push("notify"); throw new Error("cx.notify() is not allowed during the render phase"); } };
+  for (const repo of ["/other-checkout", ""]) {
+    h.state.scope = { repo, machine: null };
+    draw(); await h.drain();
+    assert.deepEqual(violations, [], `checkout "${repo}"`);
+    assert.equal(JSON.parse(h.mod.context).scope.repo, repo);
+    if (repo) { assert.equal(h.mod.snapshotError, null); assert.ok(h.mod.data, "the new checkout loads on its own"); }
+  }
+});
+
 test("switching worktrees supersedes a pending snapshot without waiting for the old remote", async () => {
   const h = harness(), pending = [];
   h.state.reply = request => {
