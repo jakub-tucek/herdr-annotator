@@ -551,6 +551,7 @@ pub(crate) fn snapshot(
     }
     prefetch(&scope, &batch);
     let mut entries = std::collections::BTreeMap::<String, (String, LineStats)>::new();
+    let mut nested = std::collections::HashSet::<String>::new();
     if let Some(args) = &changed_args {
         let changed = required(&scope, &strs(args))?;
         entries.extend(changed_entries(&changed)?);
@@ -562,13 +563,21 @@ pub(crate) fn snapshot(
                 return Err("Invalid Git status record".into());
             }
             if baseline.is_none() || entry.starts_with("?? ") {
-                entries.insert(entry[3..].to_owned(), (entry[..2].to_owned(), None));
+                // Git reports an untracked nested repository as `dir/` and never
+                // lists its contents.
+                let path = entry[3..].strip_suffix('/').inspect(|path| {
+                    nested.insert((*path).to_owned());
+                });
+                entries.insert(
+                    path.unwrap_or(&entry[3..]).to_owned(),
+                    (entry[..2].to_owned(), None),
+                );
             }
         }
     }
     let untracked: Vec<&String> = entries
         .iter()
-        .filter(|(_, (xy, _))| xy == "??")
+        .filter(|(path, (xy, _))| xy == "??" && !nested.contains(*path))
         .map(|(path, _)| path)
         .collect();
     let selected = view
@@ -587,7 +596,7 @@ pub(crate) fn snapshot(
             .map(|path| (path.clone(), None))
             .chain(planned)
             .filter_map(|plan| {
-                let (status, _) = entries.get(&plan.0)?;
+                let (status, _) = entries.get(&plan.0).filter(|_| !nested.contains(&plan.0))?;
                 Some(speculated_diff(
                     &scope,
                     baseline.as_deref(),
@@ -616,9 +625,11 @@ pub(crate) fn snapshot(
             added: stats.map(|s| s.0),
             removed: stats.map(|s| s.1),
             rows: Vec::new(),
-            note: None,
+            note: nested
+                .contains(path)
+                .then(|| "Separate Git repository or worktree inside this checkout".into()),
             truncated: false,
-            loaded: false,
+            loaded: nested.contains(path),
         };
         files.push(file);
     }

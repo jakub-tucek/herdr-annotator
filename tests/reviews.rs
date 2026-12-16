@@ -1168,6 +1168,38 @@ sys.exit(2)
     }
 }
 
+#[test]
+fn a_nested_repository_is_one_entry_and_does_not_break_the_review() {
+    let f = Fixture::new(true);
+    f.change();
+    let nested = f.repo.join("undefined/other-worktree");
+    fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init"]);
+    fs::write(nested.join("inner.txt"), "not ours\n").unwrap();
+    for selected in [Value::Null, json!("undefined/other-worktree")] {
+        let reply = Engine::new(f.state.clone())
+            .handle(
+                serde_json::from_value(json!({"op":"snapshot","view":{"file":selected},
+                    "scope":{"repo":f.repo,"machine":null}}))
+                .unwrap(),
+            )
+            .unwrap();
+        let files = reply["snapshot"]["files"].as_array().unwrap();
+        let entry = files
+            .iter()
+            .find(|f| f["path"] == "undefined/other-worktree")
+            .unwrap();
+        assert!(entry["note"].as_str().unwrap().contains("Separate Git"));
+        assert_eq!(entry["rows"].as_array().unwrap().len(), 0);
+        assert!(files.iter().any(|f| f["path"] == "file.txt"));
+        assert!(
+            !files
+                .iter()
+                .any(|f| f["path"].as_str().unwrap().contains("inner.txt"))
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn remote_snapshots_batch_git_queries_into_few_round_trips() {
