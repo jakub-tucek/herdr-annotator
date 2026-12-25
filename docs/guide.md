@@ -218,6 +218,15 @@ Right-click a file in the list to copy its relative or absolute path, or open it
 in VS Code at the selected or first changed line. Remote checkouts open through
 VS Code Remote-SSH.
 
+**Revert to HEAD…** in the same menu removes a file's uncommitted changes, staged
+and unstaged, after you confirm. For a new file the item is **Delete new file…**.
+It is disabled for files without uncommitted changes, in Commit mode, and while
+you have an unfinished comment. **Undo** restores the file until you dismiss it,
+unless the file has changed since. Staged changes come back unstaged.
+The changes stay in a Git stash entry named `Annotator revert <id>: <path>`, also
+after Undo. Restore from it by path, because it can include other files' staged
+changes: `git restore --source=<stash> -- <path>`, or `<stash>^3` for a new file.
+
 Sending stays bound to the source agent, even when another chat gains focus.
 If that agent disappears, Send disables rather than choosing a replacement.
 Opening full review hides the existing Changes sidebar. Returning to its source
@@ -431,7 +440,7 @@ Cached threads stay visible, but GitHub actions wait for a successful Refresh.
 Saved notes live on the **app machine** under
 `$HERDR_ANNOTATOR_STATE_DIR`, else `$XDG_STATE_HOME/herdr-annotator`, else
 `~/.local/state/herdr-annotator`. No writes to the reviewed repository, its Git
-index, refs or remote host. JSON files are mode `0600`, atomically replaced and
+index, refs or remote host, except when you confirm **Revert to HEAD** or use **Undo**. JSON files are mode `0600`, atomically replaced and
 protected by per-worktree locks. Corrupt/incompatible stores fail without being
 overwritten. Back up that directory to preserve saved reviews.
 
@@ -482,7 +491,7 @@ herdr-annotator request '{"op":"snapshot","scope":{"repo":"/path/to/checkout","m
 
 Or pipe the same JSON to `herdr-annotator request`. Replies are
 `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}` with nonzero exit.
-Operations: `snapshot`, `add`, `resolve`, `read`, `export`, `send`, `github`, `github_read`, `github_reply`.
+Operations: `snapshot`, `add`, `revert`, `undo_revert`, `resolve`, `read`, `export`, `send`, `github`, `github_read`, `github_reply`.
 The engine's public Rust interface is
 `Engine::handle(Request)`, also used by integration tests.
 

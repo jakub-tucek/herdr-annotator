@@ -276,6 +276,7 @@ export function renderFull(self, cx) {
     .when(self.orderModelOpen, el => el.child(self.orderModelPanel()))
     .child(self.updatePanel())
     .when(Boolean(self.error), el => el.child(self.errorCard(t)))
+    .when(self.reverted?.context === self.context && Boolean(self.reverted), el => el.child(self.revertedBar(t)))
     .when(Boolean(self.notice && !self.error), el => el.child(div().px(16).py(8).text_size(12).text_color(t.muted).child(self.notice)))
     .when(self.reviewOptionsOpen, el => el.child(v_flex().id("full-review-options-panel").mx(12).my(8).p(10).gap(6).rounded(8).flex_none().bg(t.surface).border_1().border_color(t.border)
       .child(h_flex().items_center().gap(8)

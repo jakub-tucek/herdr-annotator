@@ -94,6 +94,11 @@ impl Engine {
                 json!({"github": github::refresh(&self.state_dir, scope, *force, *poll_seconds)?}),
             );
         }
+        if let Request::UndoRevert { scope, path, stash } = &request {
+            let scope = git::canonical_scope(scope)?;
+            git::undo_revert(&scope, path, stash)?;
+            return Ok(json!({"restored": path}));
+        }
         let (review, mut store) =
             preparation::PreparedReview::open(&self.state_dir, request.scope(), &request.view())?;
         let snapshot = &review.visible;
@@ -144,6 +149,22 @@ impl Engine {
                     context: snapshot.view.context,
                 });
                 store.save()?;
+            }
+            Request::Revert { revision, path, .. } => {
+                snapshot.require_revision(&revision)?;
+                let file = snapshot
+                    .files
+                    .iter()
+                    .find(|f| f.path == path)
+                    .ok_or("File is no longer in this diff")?;
+                if !file.uncommitted {
+                    return Err("This file has no uncommitted changes".into());
+                }
+                let stash = git::revert(&snapshot.scope, &path, &new_id())?;
+                return Ok(json!({"reverted": path, "stash": stash}));
+            }
+            Request::UndoRevert { .. } => {
+                unreachable!("Undo is handled before diff acquisition")
             }
             Request::Resolve { id, resolved, .. } => {
                 let comment = store

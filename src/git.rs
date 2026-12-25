@@ -552,6 +552,7 @@ pub(crate) fn snapshot(
     prefetch(&scope, &batch);
     let mut entries = std::collections::BTreeMap::<String, (String, LineStats)>::new();
     let mut nested = std::collections::HashSet::<String>::new();
+    let mut uncommitted = std::collections::HashSet::<String>::new();
     if let Some(args) = &changed_args {
         let changed = required(&scope, &strs(args))?;
         entries.extend(changed_entries(&changed)?);
@@ -561,6 +562,9 @@ pub(crate) fn snapshot(
         for entry in status.split('\0').filter(|s| !s.is_empty()) {
             if entry.len() < 4 || !entry.is_char_boundary(3) {
                 return Err("Invalid Git status record".into());
+            }
+            if head.is_some() && !entry.ends_with('/') {
+                uncommitted.insert(entry[3..].to_owned());
             }
             if baseline.is_none() || entry.starts_with("?? ") {
                 // Git reports an untracked nested repository as `dir/` and never
@@ -630,6 +634,7 @@ pub(crate) fn snapshot(
                 .then(|| "Separate Git repository or worktree inside this checkout".into()),
             truncated: false,
             loaded: nested.contains(path),
+            uncommitted: uncommitted.contains(path),
         };
         files.push(file);
     }
@@ -941,6 +946,86 @@ pub(crate) fn validation(snapshot: &Snapshot, comments: &[crate::Comment]) -> Re
         result.files[index] = expanded.files.remove(0);
     }
     Ok(result)
+}
+
+const REVERT_MESSAGE: &str = "Annotator revert";
+
+fn has_changes(scope: &Scope, path: &str) -> Result<bool> {
+    let mut args = STATUS.to_vec();
+    args.extend(["--", path]);
+    Ok(!required(scope, &args)?.is_empty())
+}
+
+/// Returns one file to HEAD and gives the stash commit that keeps its changes.
+/// The stash can also hold other files' staged changes, so `undo_revert`
+/// restores from it by path; `git stash pop` could conflict with them.
+pub(crate) fn revert(scope: &Scope, path: &str, id: &str) -> Result<String> {
+    let message = format!("{REVERT_MESSAGE} {id}: {path}");
+    let out = git(
+        scope,
+        &[
+            "stash",
+            "push",
+            "--quiet",
+            "--include-untracked",
+            "-m",
+            &message,
+            "--",
+            path,
+        ],
+    )?;
+    if out.code != 0 {
+        return Err(out.failure("Git stash"));
+    }
+    // Every worktree shares one stash list, so find this entry by its ID.
+    let list = required(scope, &["stash", "list", "-n", "20", "--format=%H %gs"])?;
+    let stash = list
+        .lines()
+        .find(|line| line.contains(&format!("{REVERT_MESSAGE} {id}:")))
+        .and_then(|line| line.split(' ').next())
+        .ok_or("Git found nothing to revert in this file")?
+        .to_owned();
+    if has_changes(scope, path)? {
+        return Err(format!(
+            "The file changed again during the revert. Its earlier changes are in Git stash {stash}"
+        ));
+    }
+    Ok(stash)
+}
+
+pub(crate) fn undo_revert(scope: &Scope, path: &str, stash: &str) -> Result<()> {
+    if !safe_path(path) || stash.len() < 40 || !stash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid revert to undo".into());
+    }
+    let message = required(scope, &["log", "-1", "--format=%B", stash])?;
+    if !message.contains(REVERT_MESSAGE) || !message.trim_end().ends_with(&format!(": {path}")) {
+        return Err("This stash entry does not belong to the reverted file".into());
+    }
+    if has_changes(scope, path)? {
+        return Err(format!(
+            "{path} has changed since the revert, so nothing was overwritten. The reverted version is in Git stash {stash}"
+        ));
+    }
+    // A stash keeps untracked files in its third parent.
+    for source in [format!("{stash}^3"), stash.to_owned()] {
+        let object = format!("{source}:{path}");
+        if git(scope, &["rev-parse", "--verify", "--quiet", &object])?.code == 0 {
+            let source = format!("--source={source}");
+            let out = git(scope, &["restore", &source, "--worktree", "--", path])?;
+            return if out.code == 0 {
+                Ok(())
+            } else {
+                Err(out.failure("Git restore"))
+            };
+        }
+    }
+    // In neither: the reverted change was the file's deletion.
+    let out = git(scope, &["rm", "--quiet", "--", path])?;
+    if out.code == 0 {
+        Ok(())
+    } else {
+        Err(out.failure("Git rm"))
+    }
 }
 
 fn safe_path(path: &str) -> bool {

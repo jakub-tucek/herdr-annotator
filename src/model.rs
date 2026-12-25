@@ -161,6 +161,19 @@ pub enum Request {
         #[serde(default)]
         view: ViewSpec,
     },
+    /// Returns one file to HEAD. Its changes are kept in a Git stash entry.
+    Revert {
+        scope: Scope,
+        revision: String,
+        path: String,
+        #[serde(default)]
+        view: ViewSpec,
+    },
+    UndoRevert {
+        scope: Scope,
+        path: String,
+        stash: String,
+    },
     Resolve {
         scope: Scope,
         id: String,
@@ -232,6 +245,8 @@ impl Request {
             | Self::Edit { scope, .. }
             | Self::Delete { scope, .. }
             | Self::Ask { scope, .. }
+            | Self::Revert { scope, .. }
+            | Self::UndoRevert { scope, .. }
             | Self::Resolve { scope, .. }
             | Self::Read { scope, .. }
             | Self::GithubRead { scope, .. }
@@ -249,11 +264,13 @@ impl Request {
             | Self::Edit { view, .. }
             | Self::Delete { view, .. }
             | Self::Ask { view, .. }
+            | Self::Revert { view, .. }
             | Self::Resolve { view, .. }
             | Self::Read { view, .. }
             | Self::Export { view, .. }
             | Self::Send { view, .. } => view.clone(),
             Self::OrderModels { .. }
+            | Self::UndoRevert { .. }
             | Self::Github { .. }
             | Self::GithubRead { .. }
             | Self::GithubReply { .. } => ViewSpec::default(),
@@ -316,6 +333,9 @@ pub struct ChangedFile {
     pub note: Option<String>,
     pub truncated: bool,
     pub loaded: bool,
+    /// Differs from HEAD, so it can be reverted. Never set for single commits.
+    #[serde(default)]
+    pub uncommitted: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

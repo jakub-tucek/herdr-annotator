@@ -723,6 +723,7 @@ fn file(lines: &[&str], first: u32) -> ChangedFile {
         note: None,
         truncated: false,
         loaded: true,
+        uncommitted: false,
         rows: lines
             .iter()
             .enumerate()
@@ -1166,6 +1167,114 @@ sys.exit(2)
             .filter(|v| v[0] == "send")
             .count()
     }
+}
+
+#[test]
+fn reverting_one_file_returns_it_to_head_and_undo_restores_only_that_file() {
+    let f = Fixture::new(true);
+    for (name, text) in [("gone.txt", "x\n"), ("both.txt", "1\n")] {
+        fs::write(f.repo.join(name), text).unwrap();
+    }
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-m", "more"]);
+    fs::write(f.repo.join("file.txt"), "edited\n").unwrap();
+    fs::write(f.repo.join("both.txt"), "2\n").unwrap();
+    git(&f.repo, &["add", "both.txt"]);
+    fs::write(f.repo.join("both.txt"), "3\n").unwrap();
+    fs::write(f.repo.join("staged.txt"), "s\n").unwrap();
+    git(&f.repo, &["add", "staged.txt"]);
+    fs::write(f.repo.join("[new] *.txt"), "n\n").unwrap();
+    fs::write(f.repo.join("new x.txt"), "neighbour\n").unwrap();
+    fs::remove_file(f.repo.join("gone.txt")).unwrap();
+    let read = |name: &str| fs::read_to_string(f.repo.join(name)).ok();
+    let names = [
+        "file.txt",
+        "both.txt",
+        "staged.txt",
+        "[new] *.txt",
+        "new x.txt",
+        "gone.txt",
+    ];
+    let all = || names.map(read);
+    let before = all();
+    for (path, at_head) in [
+        ("file.txt", Some("one\ntwo\nthree\n")),
+        ("both.txt", Some("1\n")),
+        ("staged.txt", None),
+        ("[new] *.txt", None),
+        ("gone.txt", Some("x\n")),
+    ] {
+        let revision = f.snapshot()["snapshot"]["revision"].clone();
+        let done = f
+            .request(json!({"op":"revert","revision":revision,"path":path}))
+            .unwrap();
+        assert_eq!(read(path).as_deref(), at_head, "{path}");
+        for (name, old) in names.iter().zip(&before) {
+            if *name != path {
+                assert_eq!(&read(name), old, "{name} changed while reverting {path}");
+            }
+        }
+        f.request(json!({"op":"undo_revert","path":path,"stash":done["stash"]}))
+            .unwrap();
+        assert_eq!(all(), before, "undo of {path}");
+    }
+}
+
+#[test]
+fn revert_refuses_stale_reviews_committed_files_and_undo_over_new_work() {
+    let f = Fixture::new(true);
+    f.change();
+    let stale = f.snapshot()["snapshot"]["revision"].clone();
+    fs::write(f.repo.join("file.txt"), "newer\n").unwrap();
+    assert!(
+        f.request(json!({"op":"revert","revision":stale,"path":"file.txt"}))
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(f.repo.join("file.txt")).unwrap(),
+        "newer\n"
+    );
+    let revision = f.snapshot()["snapshot"]["revision"].clone();
+    let done = f
+        .request(json!({"op":"revert","revision":revision,"path":"file.txt"}))
+        .unwrap();
+    fs::write(f.repo.join("file.txt"), "agent work\n").unwrap();
+    let undo = json!({"op":"undo_revert","path":"file.txt","stash":done["stash"]});
+    assert!(
+        f.request(undo)
+            .unwrap_err()
+            .contains("nothing was overwritten")
+    );
+    assert_eq!(
+        fs::read_to_string(f.repo.join("file.txt")).unwrap(),
+        "agent work\n"
+    );
+    let head = git_out(&f.repo, &["rev-parse", "HEAD"]);
+    let other = json!({"op":"undo_revert","path":"file.txt","stash":head.trim()});
+    assert!(f.request(other).is_err());
+
+    git(&f.repo, &["branch", "develop"]);
+    git(&f.repo, &["switch", "-c", "feature"]);
+    git(&f.repo, &["commit", "-am", "committed"]);
+    fs::write(f.repo.join("loose.txt"), "x\n").unwrap();
+    let branch = f
+        .branch_request(json!({"op":"snapshot"}), "develop")
+        .unwrap();
+    let flag = |path: &str| {
+        let files = branch["snapshot"]["files"].as_array().unwrap();
+        files.iter().find(|f| f["path"] == path).unwrap()["uncommitted"].clone()
+    };
+    assert_eq!(flag("file.txt"), false);
+    assert_eq!(flag("loose.txt"), true);
+    let revision = branch["snapshot"]["revision"].clone();
+    assert!(
+        f.branch_request(
+            json!({"op":"revert","revision":revision,"path":"file.txt"}),
+            "develop"
+        )
+        .unwrap_err()
+        .contains("no uncommitted changes")
+    );
 }
 
 #[test]

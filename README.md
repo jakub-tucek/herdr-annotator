@@ -45,11 +45,12 @@ python3 scripts/install.py --layout my-review
 | Find in diff (full review) | ⌘F / Ctrl+F |
 | Copy selected code | ⌘C / Ctrl+C |
 | Ask about a line or hunk | Right-click it |
-| Copy a file's path or open it in VS Code | Right-click the file |
+| Copy a file's path, open it in VS Code, or revert it to HEAD | Right-click the file |
 
 ## Good to know
 
-- Comments stay on your machine. Reviewing never modifies the repository.
+- Comments stay on your machine. Reviewing never modifies the repository;
+  only **Revert to HEAD** and its **Undo** do.
 - Nothing is sent or posted without a click or shortcut. GitHub replies post from your `gh` account.
 - **Order logically** sends file paths and diff samples to your AI model.
 - Annotator checks for a new release daily and installs it only when you click **Update**.

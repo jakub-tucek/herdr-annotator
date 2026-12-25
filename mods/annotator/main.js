@@ -1171,9 +1171,60 @@ export default class Annotator extends View {
     cx.notify();
   }
 
+  canRevert(file) {
+    return Boolean(file?.uncommitted) && !this.busy && !this.snapshotError && !this.hasDraft() && contextKey() === this.context;
+  }
+
+  revertFile(file, cx) {
+    if (!this.canRevert(file)) return;
+    const { scope, revision, view } = this.data.snapshot;
+    this.changeFile({ op: "revert", scope, revision, path: file.path, view },
+      data => { this.reverted = { path: file.path, stash: data.stash, scope, context: this.context }; }, cx);
+  }
+
+  undoRevert(cx) {
+    const { path, stash, scope } = this.reverted ?? {};
+    if (!path || this.busy || this.hasDraft()) return;
+    this.changeFile({ op: "undo_revert", scope, path, stash }, () => { this.reverted = null; this.open = path; }, cx);
+  }
+
+  changeFile(request, done, cx) {
+    const context = this.context;
+    this.busy = true; this.notice = null; cx.notify();
+    cx.spawn(async cx => {
+      let failure = null;
+      try {
+        const data = await this.request(request);
+        if (contextKey() === context) done(data);
+      } catch (e) { failure = String(e.message ?? e); }
+      this.busy = false;
+      if (contextKey() === context) { this.notice = failure; this.refresh(cx, true); }
+      cx.notify();
+    });
+  }
+
+  revertedBar(t) {
+    const { path } = this.reverted;
+    return h_flex().id("reverted-bar").flex_none().px(12).py(5).gap(6).items_center().bg(t.raised).text_size(12).text_color(t.muted)
+      .child(div().flex_1().min_w(0).truncate().child(`Reverted ${path}`))
+      .child(this.button("undo-revert", "Undo", cx => this.undoRevert(cx), !this.hasDraft(), "secondary"))
+      .child(this.button("dismiss-revert", "×", cx => { this.reverted = null; cx.notify(); }));
+  }
+
+  revertConfirm(file, t) {
+    const isNew = file.status === "??" || (this.mode === "uncommitted" && file.status === "A");
+    return v_flex().id("revert-confirm").p(6).gap(6)
+      .child(div().text_size(12).font_semibold().child(isNew ? "Delete this new file?" : "Revert to HEAD?"))
+      .child(div().text_size(11).text_color(t.muted).child(`${pathParts(file.path).name}: all uncommitted changes are removed, not just the part shown. You can undo this.`))
+      .child(h_flex().gap(4).justify_end()
+        .child(this.button("revert-cancel", "Cancel", cx => { this.fileMenu = null; cx.notify(); }))
+        .child(this.button("revert-confirm-button", isNew ? "Delete" : "Revert", cx => { this.fileMenu = null; this.revertFile(file, cx); }, this.canRevert(file), "secondary")));
+  }
+
   // File rows with a right-click menu. Deferred rows cannot hold handlers, so
   // the list reports the row and the wrapper the press position.
   fileList(id, files, count, draftPaths, t) {
+    const shownMenu = this.fileMenu;
     const menu = this.fileMenu?.list === id ? files.find(f => f.path === this.fileMenu.path) : null;
     const item = (key, label, action, enabled = true) => h_flex().id(`file-menu-${key}`).h(28).px(10).items_center().rounded(5).text_size(12)
       .text_color(enabled ? t.foreground : t.dim)
@@ -1182,7 +1233,7 @@ export default class Annotator extends View {
       .child(label);
     return v_flex().id(`${id}-frame`).relative().size_full().min_h(0)
       .on_mouse_down("left", (_e, cx) => { if (this.fileMenu) { this.fileMenu = null; cx.notify(); } })
-      .on_mouse_down("right", event => { if (this.fileMenu) this.fileMenu.at ??= event.local_position; })
+      .on_mouse_down("right", event => { if (this.fileMenu) this.fileMenu.at ??= { ...event.local_position, height: event.bounds?.height }; })
       .child(v_virtual_list(id, files.length, 42, index => files[index].path,
         range => files.slice(range.start, range.end).map(f => this.fileRow(f, count(f.path), t, draftPaths.has(f.path))))
         .size_full().on_item_click((path, cx) => this.selectFile(path, cx))
@@ -1191,12 +1242,17 @@ export default class Annotator extends View {
         }))
       .child(Scrollbar.vertical(id).absolute().inset_0())
       .when(Boolean(menu && this.fileMenu.at), el => el.child(v_flex().id(`${id}-menu`).absolute()
-        .left(Math.max(4, this.fileMenu.at.x - 4)).top(this.fileMenu.at.y + 2).w(190).p(4).gap(1)
+        .left(Math.max(4, this.fileMenu.at.x - 4)).top(Math.max(4, Math.min(this.fileMenu.at.y + 2, (this.fileMenu.at.height ?? Infinity) - 150))).w(this.fileMenu.confirm ? 230 : 190).p(4).gap(1)
         .rounded(7).bg(t.popover ?? t.surface).border_1().border_color(t.border)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .when(Boolean(this.fileMenu.confirm), el => el.child(this.revertConfirm(menu, t)))
+        .when(!this.fileMenu.confirm, el => el
         .child(item("copy-path", "Copy path", cx => this.copyText(menu.path, cx)))
         .child(item("copy-absolute", "Copy absolute path", cx => this.copyText(`${this.data.snapshot.scope.repo.replace(/\/$/, "")}/${menu.path}`, cx)))
-        .child(item("vscode", "Open in VS Code", cx => this.openInEditor(menu, cx), !menu.status.includes("D")))));
+        .child(item("vscode", "Open in VS Code", cx => this.openInEditor(menu, cx), !menu.status.includes("D")))
+        .child(item("revert", menu.status === "??" ? "Delete new file…" : "Revert to HEAD…", cx => {
+          this.fileMenu = { ...shownMenu, confirm: true }; cx.notify();
+        }, this.canRevert(menu))))));
   }
 
   openFind(cx) {
@@ -1620,6 +1676,7 @@ export default class Annotator extends View {
           .child(this.button("review-refresh", this.busy ? "…" : "↻", cx => { this.refresh(cx, true); this.refreshGithub(cx, true); }).tooltip("Refresh diff and GitHub"))))
       .child(this.updatePanel())
       .when(Boolean(this.error), el => el.child(this.errorCard(t)))
+      .when(Boolean(this.reverted) && this.reverted.context === this.context, el => el.child(this.revertedBar(t)))
       .when(Boolean(this.notice), el => el.child(div().mx(8).my(4).p(8).rounded(6).bg(t.raised).text_size(11.5).text_color(t.muted).child(this.notice)))
       .child(h_flex().h(33).flex_none().px(6).gap(4).bg(t.chrome).border_b(1).border_color(t.border)
         .child(this.button("view-diff", "Code", cx => { this.view = "diff"; cx.notify(); }, true, this.view === "diff" ? "secondary" : "quiet"))

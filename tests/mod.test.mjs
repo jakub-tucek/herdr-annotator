@@ -320,6 +320,44 @@ test("code rows are painted, with an untinted native text view only as a clipped
   assert.ok(!h.nodes.some(n => n.children.length), "empty rows need no painted layer");
 });
 
+for (const full of [false, true]) test(`${full ? "full" : "sidebar"} reverts an uncommitted file only after confirmation and offers Undo`, async () => {
+  const h = harness(); h.state.props = full ? { presentation: "full" } : {};
+  let uncommitted = true, fail = null;
+  h.state.reply = request => {
+    if (request.op === "revert" && fail) return { code: 1, stdout: JSON.stringify({ ok: false, error: fail }) };
+    const data = request.op === "revert" ? { reverted: "a.rs", stash: "f".repeat(40) } : h.snapshot();
+    if (data.snapshot) data.snapshot.files[0].uncommitted = uncommitted;
+    return { code: 0, stdout: JSON.stringify({ ok: true, data }) };
+  };
+  h.mod.init({}, h.cx); await h.drain();
+  const listId = full ? "full-files" : "review-files-list";
+  const draw = () => { h.nodes.length = 0; h.mod.render(h.cx); };
+  const find = id => h.nodes.find(n => n.id === id);
+  const click = id => { find(id).events.on_click(null, h.cx); draw(); };
+  const open = () => {
+    draw(); find(listId).events.on_item_secondary_click("a.rs", {}, h.cx);
+    find(`${listId}-frame`).events.on_mouse_down({ local_position: { x: 40, y: 20 } }); draw();
+  };
+  const ops = op => h.requests.filter(r => r.op === op);
+  open(); click("file-menu-revert");
+  assert.ok(find("revert-confirm")); assert.equal(ops("revert").length, 0, "the menu item only asks");
+  click("revert-cancel"); assert.ok(!find(`${listId}-menu`)); assert.equal(ops("revert").length, 0);
+  open(); click("file-menu-revert");
+  const loads = ops("snapshot").length;
+  click("revert-confirm-button"); await h.drain(); draw();
+  assert.equal(ops("revert").length, 1); assert.equal(ops("revert")[0].path, "a.rs");
+  assert.equal(ops("revert")[0].revision, h.mod.data.snapshot.revision);
+  assert.ok(ops("snapshot").length > loads, "the diff reloads");
+  click("undo-revert"); await h.drain(); draw();
+  assert.equal(ops("undo_revert")[0].stash, "f".repeat(40)); assert.ok(!find("reverted-bar"));
+  fail = "Review changed"; open(); click("file-menu-revert"); click("revert-confirm-button"); await h.drain(); draw();
+  assert.match(h.mod.notice, /Review changed/); assert.ok(!find("reverted-bar"));
+  uncommitted = false; h.mod.refresh(h.cx, true); await h.drain(); open();
+  assert.equal(find("file-menu-revert").events.on_click, undefined, "committed files cannot be reverted");
+  uncommitted = true; h.mod.refresh(h.cx, true); await h.drain(); h.mod.editor.set_value("draft"); open();
+  assert.equal(find("file-menu-revert").events.on_click, undefined, "an unfinished comment blocks it");
+});
+
 test("file clicks during a slow load switch at once and queue one follow-up for the latest file", async () => {
   const h = harness(), pending = [];
   const files = ["a.rs", "b.rs", "c.rs", "d.rs"].map(path => ({ path, status: " M", rows: [], loaded: false, truncated: false }));
